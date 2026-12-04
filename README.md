@@ -1259,18 +1259,25 @@ the track is inconsistent and name the beacon that disagrees
 with the consensus, and the verdict stays a hint, not a
 diagnosis — the reference is a raw three-beacon fit, so a
 steady offset's residuals spread wider than against the
-filtered live estimate and the classifier may call it `noisy`
-instead of `uncertain`.
+filtered live estimate. The `noisy` verdict reads the spread
+after removing the residual's position pattern (see the
+v0.85.0 notes at the end), so the reference error's smooth
+pattern no longer reads as noise and a steady offset reads
+`uncertain` instead — a steady offset the other way still
+reads `moved`, since a positive offset is indistinguishable
+from a move toward the ward once the reference error inflates
+the spread past the moved gate.
 
 Measured behaviour (simulator, 2 dB RSSI noise, default ward
 walk, seeds 1, 3, 7 — the alarms below are the final state
 after the 40-step walk):
 
 - Healthy walk: no alarms on any seed. Seed 11 classifies A
-  `noisy` and D `uncertain` with no alarm — false verdicts,
+  `moved` and D `uncertain` with no alarm — false verdicts,
   not false alarms: the reference is a raw three-beacon fit,
   so healthy residuals spread wider than against the
-  filtered live estimate.
+  filtered live estimate, and the moved check reads that raw
+  spread.
 - A reading 12 dB too loud alarms on A from step 4 — as soon
   as the monitor has its 5 readings — at a rolling mean of
   +11.4 to +13.2 dB at the first alarm (+12.7 to +14.1 dB at
@@ -6188,3 +6195,122 @@ repairs offsets). The verdict stays a hint; the alarm is the
 feature, and the alarm is now on the right beacon from the
 first frame it appears. The roadmap grows as new needs surface
 — the settled reference is the latest addition.
+
+## The noisy verdict reads the white spread
+
+The v0.84.0 notes left one honest limit: the `noisy` verdict
+on a steady offset. v0.85.0 takes the measurement and ships
+the fix. The problem was the spread the noisy gate read: the
+consensus reference's own position error varies smoothly
+along the walk — near a corner the three-beacon fit is loose,
+mid side it is tight — so the excluded beacon's residual
+carries a smooth position pattern on top of its own noise,
+and the raw spread reads past the noisy gate on a steady
+offset (median 5.21 dB, against 1.88 dB fed true positions).
+The fix is to read the white spread instead: the noisy gate
+now reads the residual spread after removing a least-squares
+quadratic fit of the residual on (x, y) over the window — the
+pattern the reference error writes, not the beacon's own
+noise. A plane over a shorter window, the raw spread under
+eight readings, and a singular fit falls back to the raw
+spread, so a stationary device or a walk along one line is
+unchanged. The classification carries the detrended spread as
+`detrended_residual_std_db`, so the evidence for the verdict
+is visible next to the raw spread.
+
+Measured behaviour (simulator, 2 dB RSSI noise, default
+40-step ward walk, beacon D, seeds 1–100 in-sample and
+101–200 out of sample — the same sweeps as v0.83.0/v0.84.0):
+
+| scenario | before | after |
+|---|---|---|
+| D steady -8 dB offset | `noisy` 85/89, `uncertain` 14/11 | `noisy` 24/29, `uncertain` 74/71 |
+| D steady +8 dB offset | `noisy` 86/88, `moved` 14/12 | `noisy` 24/29, `moved` 76/71 |
+| D moved 7 m | `moved` 13/6, `noisy` 85/91 | `moved` 80/75, `noisy` 18/22 |
+| D moved 1.4 m | `moved` 19/24, `noisy` 43/42 | `moved` 45/43, `noisy` 17/21 |
+| D with 5 dB extra noise | `noisy` 99/100 | `noisy` 97/96 |
+| healthy walk (D) | `healthy` 75/76, `noisy` 11/12 | `healthy` 76/79, `noisy` 1/3 |
+
+The end alarms do not move anywhere: the alarm reads the
+rolling mean residual, which the detrended spread never
+touches — D 8 dB too quiet alarms at the end on 87/88 seeds,
+the mid-walk quiet beacon on 60/61, a loud beacon on 100/100,
+a slow sag on 0/1, a healthy walk on none, exactly as before.
+The fake-sag tallies do not move either (the sag checks run
+before the noisy gate): the steady -8 dB offset reads
+`battery-sag` on 1 seed in-sample and 0 out of sample, as
+before, and the slow sag reads `battery-sag` on 20/19. Seven
+reference-path tallies move at the noisy gate, six by one
+seed and one by two: the single-loop fast sag reads
+`healthy` on 29 seeds against 30 before and `noisy` on 21
+against 20, and the doubled-loop slow sag under the distance
+window reads `uncertain` on 5 against 6 and `noisy` on 8
+against 7 — on a window whose residuals carry almost no
+position pattern the detrended spread's
+degrees-of-freedom correction (dividing by n-6 instead of n)
+lifts the spread just over the noisy gate. One out-of-sample
+doubled-loop slow sag moves the other way under the distance
+window, `noisy` on 2 against 3 and `healthy` on 10 against 9,
+where the fit removes a pattern instead of adding one. One
+genuinely-noisy seed under the distance window reads healthy
+now (`noisy` 98 against 99): on the wider window the
+six-parameter fit can absorb part of a noise draw that
+happens to correlate with position, and the
+degrees-of-freedom correction only compensates in
+expectation, not per seed. The out-of-sample noisy seed
+under the distance window moves the other way (`noisy` 99
+against 98): there the lift puts a seed whose raw spread
+sat just under the gate over it — net, the distance
+window's noisy tallies are 98/99 against 99/98. On the
+quadrupled loop the slow sag reads `noisy` on 3 against 5
+and `healthy` on 8 against 6 — two seeds where the fit
+removes the pattern the decline wrote across four passes —
+and out of sample one seed the other way, `uncertain` to
+`noisy` (96/2/2 against 96/1/2/1). In the five sag cases
+the sag call itself does not move.
+
+Three alternatives were measured and rejected alongside the
+shipped one: subtracting the reference error's modelled
+variance — the fit covariance projected onto the excluded
+beacon, which the uncertainty module already computes —
+which repairs the offset (noisy 15/14) but costs
+genuinely-noisy detection (69/62): subtracting two large
+variances to recover a small one is too noisy at twenty
+readings, and the estimator's tails swallow the
+genuinely-noisy beacon's margin. A plane fit instead of the
+quadratic (offset noisy 37/34, genuinely noisy 98/95): the
+reference error's pattern curves, and the plane leaves the
+curvature in. And the long window's detrended spread (offset
+noisy 9/10, genuinely noisy 97/97): forty readings steady
+the estimator, but the noisy verdict is the detection for a
+noisy beacon — its mean never alarms — and a long window is
+slow to reflect a beacon that only just went noisy, so the
+fast short window keeps the gate.
+
+Two costs were measured and kept. A steady +8 dB offset
+trades its `noisy` misread for a `moved` one (14/12 to
+76/71): a positive offset is indistinguishable from a move
+toward the ward once the reference error inflates the spread
+past the moved gate, and the fallback — a louder mean with no
+revisits to confirm against — cannot tell them apart. The
+verdict stays a hint, and the fix the `moved` verdict asks
+for — a re-survey — recalibrates the beacon either way. And
+a healthy walk's false verdicts change shape without
+shrinking: the `noisy` misreads collapse (A 19/31 to 5/12, D
+11/12 to 1/3, C 6/5 to 0/1) but the `moved` misreads rise
+(A 2/5 to 13/15, D 4/6 to 13/12), because the moved check
+reads the raw spread and the reference error inflates it
+past the moved gate too — the noisy gate can be fixed by
+detrending, since its signal is white noise, but the moved
+gate cannot, since its signal is the pattern itself. On the
+mid-walk quiet walk the healthy C reads `moved` on 36/36
+seeds against 13/8 — its window straddles the exclusion
+flip, so its spread carries the step. A beacon still misreads
+on about a quarter of healthy seeds, with no alarm. A slow
+sag's verdicts shift a little too: it reads `noisy` on 58/59
+seeds against 71/69 before, and `healthy` on 21/21 against
+9/12 — the detrended spread removes part of the sag's smooth
+decline, so the beacons that miss the sag call read healthy
+instead of noisy — while the sag call itself (20/19) and its
+alarm (0/1) do not move. The roadmap grows as new needs
+surface — the detrended spread is the latest addition.

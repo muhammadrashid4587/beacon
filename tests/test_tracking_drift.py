@@ -19,6 +19,7 @@ entirely.
 
 import io
 import json
+import random
 import unittest
 from contextlib import redirect_stderr
 
@@ -296,6 +297,100 @@ class LiveTrackerDriftTest(unittest.TestCase):
                 self.assertEqual(sags, sag,
                                  f"{target} seeds "
                                  f"{seeds.start}-{seeds.stop - 1}")
+
+    def test_live_track_verdicts_pin_noisy_gate_repair(self):
+        # The noisy gate reads the detrended spread — the residual
+        # after removing its position pattern — so the consensus
+        # reference's own smooth position error no longer reads
+        # as noise. A steady -8 dB offset on D reads uncertain on
+        # 74 of 100 seeds in-sample (71 out of sample), against
+        # noisy on 85 (89) before, and a beacon moved 7 m reads
+        # moved on 80 (75), against 13 (6) before — it escapes
+        # the noisy gate now and the moved check reads its raw
+        # spread. A genuinely noisy beacon still reads noisy on
+        # 97 (96), against 99 (100): its extra noise is white and
+        # no pattern fit removes it. The one lateral shift is a
+        # steady +8 dB offset, which reads moved on 76 (71)
+        # against noisy on 86 (88) before: a positive offset is
+        # indistinguishable from a move toward the ward once the
+        # reference error inflates the spread past the moved
+        # gate, and the fallback (a louder mean, no revisits)
+        # cannot tell them apart — the verdict stays a hint, and
+        # a re-survey the moved verdict asks for recalibrates the
+        # beacon either way. The end alarms are pinned by the
+        # tests above and do not move: the alarm reads the mean,
+        # which the detrended spread never touches.
+        moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
+        moved[3] = Beacon("D", 5.0, 7.0)
+        moved_small = [Beacon(b.id, b.x, b.y) for b in BEACONS]
+        moved_small[3] = Beacon("D", 1.0, 11.0)
+
+        def verdicts(seed, beacons=None, modify=None):
+            steps = simulate_walk(rectangular_walk(20.0, 12.0, 10),
+                                  beacons or BEACONS,
+                                  noise_db=2.0, seed=seed)
+            if modify is not None:
+                for step in steps:
+                    modify(step)
+            tracker, _ = _run(steps)
+            counts: dict[str, int] = {}
+            for c in tracker.drift_classifications():
+                if c.id == "D":
+                    counts[c.verdict] = counts.get(c.verdict, 0) + 1
+            return counts
+
+        def noisy_modify(seed):
+            rng = random.Random(seed + 1000)
+
+            def modify(step):
+                step["rssi"]["D"] += rng.gauss(0.0, 5.0)
+            return modify
+
+        scenarios = (
+            ("healthy", {},
+             {"healthy": 76, "moved": 13, "noisy": 1, "uncertain": 10},
+             {"healthy": 79, "moved": 12, "noisy": 3, "uncertain": 6}),
+            ("offset -8", {"modify": lambda s: s["rssi"].__setitem__(
+                "D", s["rssi"]["D"] - 8.0)},
+             {"battery-sag": 1, "healthy": 1, "noisy": 24,
+              "uncertain": 74},
+             {"noisy": 29, "uncertain": 71}),
+            ("offset +8", {"modify": lambda s: s["rssi"].__setitem__(
+                "D", s["rssi"]["D"] + 8.0)},
+             {"moved": 76, "noisy": 24},
+             {"moved": 71, "noisy": 29}),
+            ("moved 7m", {"beacons": moved},
+             {"moved": 80, "noisy": 18, "uncertain": 2},
+             {"moved": 75, "noisy": 22, "uncertain": 3}),
+            ("moved 1.4m", {"beacons": moved_small},
+             {"healthy": 21, "moved": 45, "noisy": 17,
+              "uncertain": 17},
+             {"healthy": 18, "moved": 43, "noisy": 21,
+              "uncertain": 18}),
+        )
+        for name, kwargs, want_in, want_out in scenarios:
+            for seeds, want in ((range(1, 101), want_in),
+                                (range(101, 201), want_out)):
+                counts: dict[str, int] = {}
+                for seed in seeds:
+                    for verdict, n in verdicts(
+                            seed, **kwargs).items():
+                        counts[verdict] = counts.get(verdict, 0) + n
+                self.assertEqual(counts, want,
+                                 f"{name} seeds "
+                                 f"{seeds.start}-{seeds.stop - 1}")
+        for seeds, want in ((range(1, 101),
+                             {"healthy": 2, "moved": 1, "noisy": 97}),
+                            (range(101, 201),
+                             {"healthy": 4, "noisy": 96})):
+            counts = {}
+            for seed in seeds:
+                for verdict, n in verdicts(
+                        seed, modify=noisy_modify(seed)).items():
+                    counts[verdict] = counts.get(verdict, 0) + n
+            self.assertEqual(counts, want,
+                             f"noisy seeds {seeds.start}-"
+                             f"{seeds.stop - 1}")
 
     def test_quiet_beacon_mid_walk_sweep(self):
         # D goes 8 dB quiet halfway through the walk (step 20 of

@@ -103,7 +103,19 @@ signatures in the residuals, so ``classify`` names the cause:
 - **noisy**: the residual spread is more than twice the expected
   RSSI noise (``noise_db``, 2 dB by default, so above 4 dB) with
   no coherent time trend — the beacon is still roughly calibrated
-  on average, but its readings have gone unreliable.
+  on average, but its readings have gone unreliable. The spread
+  is the detrended one: the residual after removing its position
+  pattern (a quadratic fit on (x, y) over the window). Through
+  the live track the consensus reference's own position error
+  varies smoothly along the walk and writes a pattern into the
+  excluded beacon's residual, so the raw spread reads past the
+  gate on a steady offset; the detrended spread is the beacon's
+  own white noise, and a genuinely noisy beacon's stays past the
+  gate because its extra noise is white and no pattern fit
+  removes it. A moved beacon's pattern is removed from this
+  statistic too, but the moved verdict does not depend on it:
+  the moved checks read the raw spread, and the long-history
+  one runs before the noisy check.
 - **uncertain**: the beacon is off calibration — its mean residual
   is beyond the alarm threshold, or more than three standard
   errors from zero (and at least 1.5 dB) — but no signature fits.
@@ -996,6 +1008,93 @@ def _spread_above_noise(std: float, samples: int, noise_db: float,
     return std > noise_db + min_t * se
 
 
+def _solve_linear(matrix: list[list[float]], rhs: list[float]
+                  ) -> list[float] | None:
+    """Solve a small dense linear system by Gaussian elimination
+    with partial pivoting — or ``None`` when the matrix is
+    singular (a degenerate fit the data cannot support). The
+    least-squares fits below are six unknowns at most, so a
+    hand-rolled solver keeps the module dependency-free."""
+    n = len(rhs)
+    rows = [row[:] + [rhs[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(rows[r][col]))
+        if abs(rows[pivot][col]) < 1e-12:
+            return None
+        rows[col], rows[pivot] = rows[pivot], rows[col]
+        for r in range(n):
+            if r != col and rows[r][col] != 0.0:
+                factor = rows[r][col] / rows[col][col]
+                for c in range(col, n + 1):
+                    rows[r][c] -= factor * rows[col][c]
+    return [rows[i][n] / rows[i][i] for i in range(n)]
+
+
+def _detrended_std(entries: list[tuple[int, float, float, int, float]]
+                   ) -> float:
+    """The window's residual spread after removing its position
+    pattern — the white spread, not the spread the geometry
+    writes into the residuals.
+
+    A beacon's residual can spread for two reasons: its readings
+    are noisy (white, the ``noisy`` signature), or the residual
+    itself varies smoothly with position. The live-track monitor
+    is fed residuals against the track's own consensus reference,
+    and that reference's position error varies smoothly along
+    the walk — near a corner the three-beacon fit is loose, mid
+    side it is tight — so the excluded beacon's residual carries
+    a smooth position pattern on top of its own noise, and the
+    raw spread reads past the noisy gate on a steady offset
+    (median 5.21 dB on the default walk, against 1.88 dB fed true
+    positions). A least-squares fit of the residual on position
+    removes the smooth part: a quadratic in (x, y) over the
+    window (six terms, so it needs at least twelve readings to
+    leave six degrees of freedom), a plane over a shorter window
+    (three terms, at least eight readings), and the raw spread
+    under eight readings, where no fit means anything. The
+    spread is the residual standard deviation with the fitted
+    terms' degrees of freedom removed, so a white residual
+    measures the same spread detrended as raw — the fit only
+    removes pattern, not noise. A moved beacon's pattern is
+    removed from this statistic too, but the moved verdict does
+    not depend on it: the moved checks read the raw spread and
+    the long-history moved check runs before the noisy gate, so
+    a move that escapes the noisy gate still reads moved. The
+    fit is centred on the window's mean position, so the normal
+    equations stay well conditioned on a 20 m ward; a singular
+    fit (a stationary device, or a walk along one line) falls
+    back to the raw spread.
+    """
+    residuals = [entry[4] for entry in entries]
+    n = len(residuals)
+    if n < 2:
+        return 0.0
+    raw = _stdev(residuals)
+    if n < 8:
+        return raw
+    xs = [entry[1] for entry in entries]
+    ys = [entry[2] for entry in entries]
+    mx, my = _mean(xs), _mean(ys)
+    if n >= 12:
+        features = [[1.0, x - mx, y - my, (x - mx) ** 2,
+                     (x - mx) * (y - my), (y - my) ** 2]
+                    for x, y in zip(xs, ys)]
+    else:
+        features = [[1.0, x - mx, y - my] for x, y in zip(xs, ys)]
+    terms = len(features[0])
+    normal = [[sum(f[i] * f[j] for f in features)
+               for j in range(terms)] for i in range(terms)]
+    rhs = [sum(f[i] * r for f, r in zip(features, residuals))
+           for i in range(terms)]
+    beta = _solve_linear(normal, rhs)
+    if beta is None:
+        return raw
+    squared = sum(
+        (r - sum(b * f for b, f in zip(beta, row))) ** 2
+        for row, r in zip(features, residuals))
+    return math.sqrt(squared / (n - terms))
+
+
 def _position_pattern_r2(entries: list[tuple[int, float, float, int, float]]
                          ) -> float:
     """How much of the residual variance a plane in position explains.
@@ -1150,9 +1249,13 @@ class DriftClassification:
     window spans 23.2 m at the end of the default walk but only
     3.8 m at the end of a quadrupled one, while a distance window
     spans its size by construction (None when the beacon was
-    never heard, so there is no window to span); ``samples`` is
-    the window size; ``reason`` says in words why this verdict
-    was reached.
+    never heard, so there is no window to span);
+    ``detrended_residual_std_db`` is the window's residual spread
+    after removing its position pattern — the white spread the
+    ``noisy`` verdict rests on, against ``residual_std_db``'s raw
+    spread (None when the beacon was never heard, so there is no
+    window to detrend); ``samples`` is the window size; ``reason``
+    says in words why this verdict was reached.
     """
 
     id: str
@@ -1176,6 +1279,7 @@ class DriftClassification:
     acceleration_db_per_step: float | None = None
     long_history_readings: int | None = None
     window_span_m: float | None = None
+    detrended_residual_std_db: float | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output, the exported
@@ -1198,7 +1302,10 @@ class DriftClassification:
         null when the classification was written before the
         history length was carried, and ``window_span_m`` is null
         when the classification was written before v0.79.0, which
-        first carried how much ground the window covers."""
+        first carried how much ground the window covers, and
+        ``detrended_residual_std_db`` is null when the
+        classification was written before v0.85.0, which first
+        carried the spread after removing the position pattern."""
         return {
             "id": self.id,
             "floor": self.floor,
@@ -1222,6 +1329,7 @@ class DriftClassification:
             "acceleration_db_per_step": self.acceleration_db_per_step,
             "long_history_readings": self.long_history_readings,
             "window_span_m": self.window_span_m,
+            "detrended_residual_std_db": self.detrended_residual_std_db,
         }
 
 
@@ -1661,6 +1769,15 @@ class DriftMonitor:
         # 3.8 m at the end of a quadrupled one, while a distance
         # window spans its size by construction.
         window_span_m = _window_span_m(window)
+        # The window's spread after removing its position pattern
+        # — the white spread the noisy verdict rests on. The
+        # live-track reference's own position error varies
+        # smoothly with position, so the excluded beacon's raw
+        # spread is inflated by a pattern that is not noise; the
+        # detrended spread is what the noisy gate reads, while
+        # the moved checks keep reading the raw spread, since a
+        # move's signature is a position pattern.
+        detrended_std = _detrended_std(window)
         mean = _mean(residuals)
         std = _stdev(residuals)
         steps = list(range(samples))
@@ -1794,7 +1911,8 @@ class DriftMonitor:
                 first_third_spread_db=first_spread,
                 acceleration_db_per_step=acceleration,
                 long_history_readings=len(long_window),
-                window_span_m=window_span_m)
+                window_span_m=window_span_m,
+                detrended_residual_std_db=detrended_std)
 
         if samples < self._min_samples:
             return result(
@@ -2117,20 +2235,36 @@ class DriftMonitor:
                     f"the residual variance")
             return result("moved", reason)
 
-        # Noise: spread more than twice the expected RSSI noise,
-        # with no coherent decline. It runs after the long-history
-        # sag and moved checks above, so a proven decline or a
-        # proven move is named for itself first — a dying battery
-        # gets noisier as it drains, and a moved beacon's
-        # residuals spread with position, so the spread is the
-        # fault's own noise in both cases, not a second fault.
-        if std > 2.0 * self._noise_db:
+        # Noise: the white spread more than twice the expected
+        # RSSI noise, with no coherent decline. The spread the
+        # gate reads is the detrended one — the residual after
+        # removing its position pattern — not the raw spread. A
+        # steady offset through the live track spreads past the
+        # gate on its raw spread (median 5.21 dB) because the
+        # consensus reference's own position error varies
+        # smoothly along the walk and writes a pattern into the
+        # excluded beacon's residual; the detrended spread (median
+        # 3.46 dB) is the beacon's own noise, and a genuinely
+        # noisy beacon's stays past the gate (median 6.32 dB)
+        # because its extra noise is white and no pattern fit
+        # removes it. It runs after the long-history sag and
+        # moved checks above, so a proven decline or a proven
+        # move is named for itself first — a dying battery gets
+        # noisier as it drains, and a moved beacon's residuals
+        # spread with position, so the spread is the fault's own
+        # noise in both cases, not a second fault. A moved beacon
+        # that escapes this gate still reads moved: the moved
+        # checks read the raw spread, and the long-history one
+        # runs before this gate.
+        if detrended_std > 2.0 * self._noise_db:
             return result(
                 "noisy",
-                f"residual spread {std:.2f} dB is more than twice "
-                f"the expected {self._noise_db:.2f} dB noise, with "
-                f"no steady decline — the beacon is unreliable, "
-                "not miscalibrated")
+                f"residual spread {detrended_std:.2f} dB after "
+                f"removing the position pattern is more than twice "
+                f"the expected {self._noise_db:.2f} dB noise "
+                f"(raw spread {std:.2f} dB), with no steady "
+                f"decline — the beacon is unreliable, not "
+                f"miscalibrated")
 
         # Moved: stable at the same spot, wrong by a
         # position-dependent amount — the residuals spread out

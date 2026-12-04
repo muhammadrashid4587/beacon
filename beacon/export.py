@@ -651,7 +651,10 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
     defaults to null there too — and ``window_span_m`` is how much
     ground the window covers, in metres — a file written before
     v0.79.0 carries no window span at all, so it defaults to null
-    there too.
+    there too — and ``detrended_residual_std_db`` is the window's
+    residual spread after removing its position pattern — a file
+    written before v0.85.0 carries no detrended spread at all,
+    so it defaults to null there too.
     """
     if raw is None:
         return []
@@ -704,6 +707,9 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
             "window_span_m": (
                 None if c.get("window_span_m") is None
                 else float(c["window_span_m"])),
+            "detrended_residual_std_db": (
+                None if c.get("detrended_residual_std_db") is None
+                else float(c["detrended_residual_std_db"])),
         }
         for c in raw
     ]

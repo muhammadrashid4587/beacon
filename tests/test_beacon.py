@@ -68,7 +68,8 @@ from beacon import (
     write_track_replay,
 )
 from beacon.simulate import rectangular_walk
-from beacon.drift import _late_decline, _position_pattern_r2, _spread_growth
+from beacon.drift import (_detrended_std, _late_decline,
+                           _position_pattern_r2, _spread_growth)
 from beacon.export import _drift_classifications_from_dict
 
 # Four corner beacons in a 20 x 12 m ward, matching the CLI defaults.
@@ -1629,6 +1630,43 @@ class TestDriftClassification(unittest.TestCase):
             self.assertEqual(result.verdict, "noisy", seed)
             self.assertGreater(result.residual_std_db, 4.0)
 
+    def test_detrended_spread_removes_pattern_not_noise(self):
+        # The noisy gate reads the detrended spread: a quadratic
+        # fit on (x, y) over the window. White noise measures the
+        # same spread detrended as raw (the fit only removes
+        # pattern), a smooth position trend is removed down to the
+        # noise level, and a window too short for a fit — or a
+        # degenerate one, all readings at one spot — returns the
+        # raw spread instead of a meaningless fit.
+        rng = random.Random(7)
+        path = rectangular_walk(20.0, 12.0, 10)
+        # Jittered positions, as the live track's consensus
+        # reference feeds them — a walk's true positions lie on
+        # two line segments, where a quadratic in (x, y) is
+        # degenerate and the helper falls back to the raw spread,
+        # so the fit needs the reference's own jitter to see.
+        jittered = [(x + rng.gauss(0.0, 2.0), y + rng.gauss(0.0, 2.0))
+                    for x, y in path[:20]]
+        entries = [(i, x, y, 0, rng.gauss(0.0, 2.0))
+                   for i, (x, y) in enumerate(jittered)]
+        raw = statistics.pstdev([e[4] for e in entries])
+        detrended = _detrended_std(entries)
+        self.assertAlmostEqual(detrended, raw, delta=0.6)
+        trend = [(i, x, y, 0, 1.0 * x + rng.gauss(0.0, 2.0))
+                 for i, (x, y) in enumerate(jittered)]
+        raw_trend = statistics.pstdev([e[4] for e in trend])
+        self.assertGreater(raw_trend, 4.0)
+        self.assertLess(_detrended_std(trend), 3.0)
+        short = entries[:5]
+        self.assertAlmostEqual(
+            _detrended_std(short),
+            statistics.pstdev([e[4] for e in short]), places=9)
+        stuck = [(i, 5.0, 5.0, 0, rng.gauss(0.0, 2.0))
+                 for i in range(20)]
+        self.assertAlmostEqual(
+            _detrended_std(stuck),
+            statistics.pstdev([e[4] for e in stuck]), places=9)
+
     def test_constant_offset_is_uncertain_not_sag(self):
         # A steady -6 dB offset alarms (mean beyond 5 dB) but is
         # steady at revisited spots with no position pattern — a
@@ -2269,7 +2307,11 @@ class TestDriftClassification(unittest.TestCase):
         # fallback stays silent and it reads healthy) and the
         # steady -6 dB offset on one loop 2 battery-sag to 0
         # (seeds 57 and 84 repaired by the long-trend gate) —
-        # see the test below for the seeds.
+        # see the test below for the seeds. v0.85.0 moves one
+        # single-loop fast-sag seed, healthy 30 to 29 and noisy
+        # 20 to 21: the detrended spread's degrees-of-freedom
+        # correction lifts a pattern-less window just over the
+        # noisy gate — the sag call (49) does not move.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
         moved[3] = Beacon("D", 5.0, 7.0)
         small_moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
@@ -2337,7 +2379,7 @@ class TestDriftClassification(unittest.TestCase):
         self.assertEqual(
             tally(lambda s: one_loop(
                 s, batteries=fast_sag, step_seconds=120.0)),
-            {"battery-sag": 49, "healthy": 30, "noisy": 20,
+            {"battery-sag": 49, "healthy": 29, "noisy": 21,
              "uncertain": 1})
         # The single-loop slow sag, pinned in-sample for the
         # first time (v0.75.0): 1/100 — the only detection is
@@ -3753,7 +3795,29 @@ class TestDriftClassification(unittest.TestCase):
         # window invents nothing. The fast sag is pinned on the
         # doubled loop only: it goes dark at step 24, so the
         # quadrupled loop adds no readings and reads the same
-        # tallies there.
+        # tallies there. v0.85.0 moves one doubled-loop slow-sag
+        # seed under the distance window, uncertain 6 to 5 and
+        # noisy 7 to 8 — the same degrees-of-freedom lift as the
+        # fast sag above — and one out-of-sample seed the other
+        # way, noisy 3 to 2 and healthy 9 to 10, where the fit
+        # removes a pattern; the sag calls (74/84) do not move.
+        # On the quadrupled loop the slow sag reads noisy on 3
+        # against 5 and healthy on 8 against 6 — two seeds where
+        # the fit removes the pattern the decline wrote across
+        # four passes; the sag call (89) does not move. The
+        # out-of-sample quadrupled loop moves one seed the other
+        # way, uncertain to noisy (96/2/2 against 96/1/2/1) —
+        # the lift again; the sag call (96) does not move.
+        # One genuinely-noisy seed under the distance window
+        # reads healthy now (noisy 99 to 98): on the wider
+        # window the six-parameter fit can absorb part of a
+        # noise draw that happens to correlate with position,
+        # and the degrees-of-freedom correction only compensates
+        # in expectation, not per seed. The out-of-sample noisy
+        # seed moves the other way (noisy 98 to 99): there the
+        # lift puts a seed whose raw spread sat just under the
+        # gate over it — net, the distance window's noisy
+        # tallies are 98/99 against 99/98.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
         moved[3] = Beacon("D", 5.0, 7.0)
 
@@ -3805,10 +3869,10 @@ class TestDriftClassification(unittest.TestCase):
         expected = {
             # (sps, scenario, sample): (counts, alarms)
             (20, "slow_sag", "in"): (
-                {"battery-sag": 74, "uncertain": 6, "healthy": 13,
-                 "noisy": 7}, 0),
+                {"battery-sag": 74, "uncertain": 5, "healthy": 13,
+                 "noisy": 8}, 0),
             (20, "slow_sag", "out"): (
-                {"battery-sag": 84, "healthy": 9, "noisy": 3,
+                {"battery-sag": 84, "healthy": 10, "noisy": 2,
                  "uncertain": 4}, 0),
             (20, "fast_sag", "in"): (
                 {"battery-sag": 45, "healthy": 39, "noisy": 13,
@@ -3818,17 +3882,18 @@ class TestDriftClassification(unittest.TestCase):
                  "noisy": 9}, 0),
             (20, "moved", "in"): ({"moved": 95, "uncertain": 5}, 0),
             (20, "moved", "out"): ({"moved": 98, "uncertain": 2}, 0),
-            (20, "noisy", "in"): ({"noisy": 99, "battery-sag": 1}, 0),
+            (20, "noisy", "in"): ({"noisy": 98, "battery-sag": 1,
+                                  "healthy": 1}, 0),
             (20, "noisy", "out"): (
-                {"noisy": 98, "battery-sag": 1, "healthy": 1}, 0),
+                {"noisy": 99, "battery-sag": 1}, 0),
             (20, "healthy", "in"): ({"healthy": 100}, 0),
             (20, "healthy", "out"): ({"healthy": 100}, 0),
             (20, "offset", "in"): ({"uncertain": 100}, 100),
             (20, "offset", "out"): ({"uncertain": 100}, 100),
             (40, "slow_sag", "in"): (
-                {"battery-sag": 89, "healthy": 6, "noisy": 5}, 0),
+                {"battery-sag": 89, "healthy": 8, "noisy": 3}, 0),
             (40, "slow_sag", "out"): (
-                {"battery-sag": 96, "uncertain": 1, "noisy": 1,
+                {"battery-sag": 96, "noisy": 2,
                  "healthy": 2}, 0),
             (40, "moved", "in"): ({"moved": 85, "uncertain": 15}, 0),
             (40, "moved", "out"): ({"moved": 82, "uncertain": 18}, 0),
