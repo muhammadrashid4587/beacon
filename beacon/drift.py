@@ -63,10 +63,17 @@ signatures in the residuals, so ``classify`` names the cause:
   delta is near zero) but wrong by a position-dependent amount —
   the beacon reads louder near its new home and quieter far from
   it, so the window's residuals spread out (std above 2.5 dB)
-  around a shifted mean (beyond 1.5 dB). A beacon moved *towards*
-  the walked area reads louder on average, which is what the
-  no-revisit fallback looks for; a beacon moved away reads like a
-  steady offset and is honestly called ``uncertain`` there. The
+  around a shifted mean (beyond 1.5 dB). "Stable" knows how noisy
+  the pairs are: the delta must sit within 1.0 dB of zero, or
+  within 1.5 standard errors of it, whichever is looser — and the
+  standard error is the honest one, the larger of the scatter's
+  own error and the count-based one, because on a dense single
+  loop the five pairs share one earlier reading and their scatter
+  reports about 0.8 dB while the mean actually varies by about
+  2.3 dB across seeds (see _revisit_stable). A beacon moved
+  *towards* the walked area reads louder on average, which is what
+  the no-revisit fallback looks for; a beacon moved away reads like
+  a steady offset and is honestly called ``uncertain`` there. The
   spread in a short window is a noisy estimate — a move whose
   spread lands just under the gate is not a sharper threshold
   away from being caught, it is more history away — so when the
@@ -193,7 +200,13 @@ rides the long-history route and the binding constraint is the
 slow-sag detection, because the wider window's mean is diluted
 by fresher readings (the slow sag falls 82 to 74 on a doubled
 loop and 99 to 89 on a quadrupled one, and the quadrupled-loop
-alarm with it, 28 to 0). A time window is not offered: on
+alarm with it, 28 to 0). What repairs the move is the gate, not
+the window (see the README v0.80.0 notes): the stability gate
+knows how noisy five pairs are, so the quadrupled-loop move reads
+``moved`` on 85 of 100 seeds in-sample (82 out of sample) under
+either window unit — the verdicts are per-seed identical across
+units, since the binding constraint was the delta gate, not the
+window's spread. A time window is not offered: on
 evenly-spaced walks it holds exactly the last 20 readings, so
 its tallies are identical to readings, and it would need
 timestamps the monitor does not receive. The classification
@@ -610,6 +623,41 @@ SAG_FIRST_SPREAD_NOISY_MULTIPLIER = 2.0
 MOVED_STD_MIN_DB = 2.5
 MOVED_MEAN_MIN_DB = 1.5
 
+# A revisit delta counts as "stable" — the beacon reads the same
+# at the same spot — when it is within this many dB of zero, or
+# within this many standard errors of zero, whichever is looser.
+# The standard error is the honest one (see _revisit_stable): the
+# larger of the scatter's own standard error and the count-based
+# one, ``noise_db * sqrt(1/pairs + 1/distinct_earlier)`` — because
+# the five pairs on a dense single loop share one earlier reading,
+# so the scatter reports about 0.8 dB while the mean actually
+# varies by about 2.3 dB across seeds, and the count-based error
+# (2.19 dB on five pairs sharing one reading) is the real one.
+# On a well-evidenced walk (41 pairs on two loops, SE about
+# 0.44 dB) the 1.0 dB floor binds and nothing changes; on five
+# pairs the gate knows the evidence is thin and allows about
+# 3.3 dB. The 1.5-SE convention is the same one the sag gates
+# use, so this is the moved gate learning the noise, not a
+# retune — and the floor matters: without it the gate would
+# tighten below 1.0 dB on the well-evidenced walks (two loops,
+# 41 pairs, SE 0.44 dB) and lose the moves it already catches
+# (seed 11's long delta sits at -1.00 dB there). Measured on the
+# quadrupled loop, seeds 1-200 (see the README v0.80.0 notes):
+# the move reads ``moved`` on 85 of 100 seeds in-sample (82 out
+# of sample), up from 35 and 40 — and the 1.4 m move on 13 and
+# 10, up from 4 and 4. The gate on the scatter's SE alone was
+# measured and rejected: it rescues only 20 of the 125 seeds the
+# 1.0 dB gate loses, because the scatter's SE is the understated
+# one. The cost is measured too: a beacon noisier than nominal
+# widens its own gate through the scatter's SE, so a weak decline
+# can read as stable — two slow sags read ``moved`` on two loops
+# out of sample (seeds 105 and 134, short deltas -1.39 and
+# -1.34 dB at about 1.0 dB SE) and two noisy beacons on three
+# loops (seeds 116 and 177), plus one noisy beacon on the
+# quadrupled loop in-sample.
+MOVED_DELTA_MAX_DB = 1.0
+MOVED_DELTA_MIN_T = 1.5
+
 # The short-window moved call needs the longer history to agree
 # that the spread is real: the long window's spread must clear
 # the expected noise by at least this many standard errors. A
@@ -881,6 +929,49 @@ def _acceleration(entries: list[tuple[int, float, float, int, float]]
     slope_first = _slope(list(range(len(first))), first)
     slope_second = _slope(list(range(len(second))), second)
     return slope_second - slope_first
+
+
+def _revisit_stable(delta: float | None, delta_se: float | None,
+                    pairs: int, distinct_earlier: int,
+                    noise_db: float) -> bool:
+    """Whether a revisit delta is consistent with no change at the
+    same spot.
+
+    The moved signature needs the residual stable at revisited
+    spots — but "stable" means something different on five pairs
+    than on forty-one, and the pairs are not always what they
+    seem. A delta on five pairs carries about 1.3 dB of standard
+    error if the pairs are independent — but on a dense single
+    loop the five pairs share one earlier reading, so the real
+    standard error is about 2.3 dB while the scatter of the five
+    deltas reports about 0.8 dB: the shared reading moves all
+    five deltas together, so their scatter never sees it. The
+    honest standard error comes from the counts, not the scatter:
+    the delta is a mean of ``pairs`` recent readings against
+    ``distinct_earlier`` earlier ones, so its standard error is
+    ``noise_db`` times ``sqrt(1/pairs + 1/distinct_earlier)`` —
+    2.19 dB on five pairs sharing one earlier reading, 0.44 dB
+    on forty-one independent pairs. This takes the larger of
+    that and the scatter's own standard error, so a beacon
+    noisier than nominal is judged on its own scatter too, and
+    asks whether the delta sits within 1.0 dB of zero, or within
+    1.5 standard errors of it, whichever is looser — the same
+    1.5-SE convention as the sag gates — so the gate knows how
+    noisy the pairs are instead of pretending every delta is
+    equally well measured. The 1.0 dB floor keeps the
+    well-evidenced walks exactly where they were: on forty-one
+    pairs the honest error is 0.44 dB, so the floor binds and
+    nothing changes there.
+    """
+    if delta is None or delta_se is None:
+        return False
+    if pairs < 1 or distinct_earlier < 1:
+        return False
+    honest_se = noise_db * math.sqrt(1.0 / pairs
+                                     + 1.0 / distinct_earlier)
+    se = max(delta_se, honest_se)
+    return abs(delta) < max(MOVED_DELTA_MAX_DB,
+                            MOVED_DELTA_MIN_T * se)
 
 
 def _spread_above_noise(std: float, samples: int, noise_db: float,
@@ -1477,12 +1568,37 @@ class DriftMonitor:
         closest earlier reading at (nearly) the same position, at
         least ``revisit_gap`` readings earlier — on the same floor,
         so a reading upstairs never counts as revisiting the same
-        spot downstairs. Returns ``(mean_delta,
-        standard_error, pairs)`` — or ``(None, None, 0)`` when fewer
+        spot downstairs. The matching is closest-earlier: each
+        reading in the window takes the closest earlier reading
+        at (nearly) the same position — and several window
+        readings may take the same earlier one. On a dense single
+        loop that is what happens at the closing corner: the two
+        passes cross there at right angles, and all five closing
+        readings match the corner reading itself, so the five
+        "pairs" are five copies of one comparison — their mean's
+        standard error reads about 0.8 dB while the mean actually
+        varies by about 2.3 dB across seeds, because a noise draw
+        on that one shared reading moves all five deltas together.
+        One-to-one matching was measured and rejected, both ways
+        it can be assigned: closest-pair-first and in-order both
+        leave only three pairs — the two passes cross at the
+        corner, so the fourth and fifth closing readings have no
+        unused earlier reading within 1.0 m — and three pairs are
+        under the five-pair minimum, so the revisit route goes
+        silent entirely (the quadrupled-loop move falls to 6 of
+        100 in-sample, 4 out of sample, under either assignment).
+        "More pairs" is not available at this radius; the fix is
+        a gate that knows how noisy the five pairs really are
+        (see _revisit_stable), and that gate needs to know how
+        many distinct earlier readings the pairs rest on — so
+        this returns that count too. Returns
+        ``(mean_delta, standard_error, pairs, distinct_earlier)``
+        — or ``(None, None, pairs, distinct_earlier)`` when fewer
         than five pairs match, which is too few to trust.
         """
         history = self._history[beacon_id]
         deltas = []
+        used_earlier: set[int] = set()
         for seq, x, y, _, residual in window:
             best = None
             for old_seq, old_x, old_y, old_floor, old_residual in history:
@@ -1492,14 +1608,15 @@ class DriftMonitor:
                     continue
                 distance = math.hypot(x - old_x, y - old_y)
                 if best is None or distance < best[0]:
-                    best = (distance, old_residual)
+                    best = (distance, old_seq, old_residual)
             if best is not None and best[0] <= self._revisit_radius_m:
-                deltas.append(residual - best[1])
+                used_earlier.add(best[1])
+                deltas.append(residual - best[2])
         if len(deltas) < 5:
-            return None, None, len(deltas)
+            return None, None, len(deltas), len(used_earlier)
         mean_delta = _mean(deltas)
         se = _stdev(deltas) / math.sqrt(len(deltas))
-        return mean_delta, se, len(deltas)
+        return mean_delta, se, len(deltas), len(used_earlier)
 
     def classify(self, beacon_id: str, floor: int | None = None
                  ) -> DriftClassification:
@@ -1549,8 +1666,8 @@ class DriftMonitor:
         steps = list(range(samples))
         slope = _slope(steps, residuals)
         correlation = _correlation(steps, residuals)
-        delta, delta_se, pairs = self._revisit_delta(beacon_id, floor,
-                                                     window)
+        delta, delta_se, pairs, distinct_earlier = (
+            self._revisit_delta(beacon_id, floor, window))
         # The level drop across the floor's long history — the
         # second piece of sag evidence, measured once and shared by
         # both revisit-based sag checks below. A sag is a process:
@@ -1633,8 +1750,8 @@ class DriftMonitor:
         # when the early history holds too few.
         early_window = long_window[:2 * len(long_window) // 3]
         (early_delta, _early_se,
-         early_pairs) = self._revisit_delta(beacon_id, floor,
-                                            early_window)
+         early_pairs, _early_distinct) = self._revisit_delta(
+             beacon_id, floor, early_window)
 
         # The trend over the floor's long history — the same
         # readings as the rolling window, kept longer. The
@@ -1846,9 +1963,9 @@ class DriftMonitor:
         long_residuals = [entry[4] for entry in long_window]
         long_mean = _mean(long_residuals) if long_residuals else 0.0
         long_std = _stdev(long_residuals) if long_residuals else 0.0
-        long_delta, long_delta_se, long_pairs = (
+        long_delta, long_delta_se, long_pairs, long_distinct = (
             self._revisit_delta(beacon_id, floor, long_window)
-            if long_window else (None, None, 0))
+            if long_window else (None, None, 0, 0))
         long_se_mean = (long_std / math.sqrt(len(long_window))
                         if long_window else 0.0)
 
@@ -1982,8 +2099,9 @@ class DriftMonitor:
                 and long_std < 2.0 * self._noise_db
                 and abs(long_mean) > MOVED_MEAN_MIN_DB
                 and long_pairs >= 5
-                and long_delta is not None
-                and abs(long_delta) < 1.0):
+                and _revisit_stable(long_delta, long_delta_se,
+                                    long_pairs, long_distinct,
+                                    self._noise_db)):
             reason = (
                 f"over the longer {len(long_window)}-reading "
                 f"history on floor {floor} the residual at "
@@ -2038,7 +2156,9 @@ class DriftMonitor:
         # short window alone.
         if std > MOVED_STD_MIN_DB and abs(mean) > MOVED_MEAN_MIN_DB:
             if pairs >= 5:
-                if delta is not None and abs(delta) < 1.0:
+                if _revisit_stable(delta, delta_se, pairs,
+                                    distinct_earlier,
+                                    self._noise_db):
                     if (len(long_window) <= samples
                             or _spread_above_noise(
                                 long_std, len(long_window),

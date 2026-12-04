@@ -5609,3 +5609,125 @@ revisit-delta gate: five pairs at the closing corner, a
 standard error. The roadmap grows as new needs surface —
 the window's unit is the latest addition.
 
+
+## The revisit-delta gate
+
+The v0.79.0 notes left the quadrupled-loop move's revisit-delta
+gate: five pairs at the closing corner, a 1.0 dB magnitude gate
+on a statistic with about 1.26 dB of standard error — and the
+move reading `moved` on only 35 of 100 seeds in-sample (40 out
+of sample). v0.80.0 takes the measurement, and the five pairs
+are not what they seem. On a dense single loop the two passes
+cross at the closing corner at right angles — one along the
+south side, one along the west — and every closing reading's
+closest earlier reading is the corner reading itself, so all
+five pairs share one earlier reading. The five "pairs" are five
+copies of one comparison: their mean's standard error reads
+about 0.8 dB, but the mean actually varies by about 2.33 dB
+across seeds, because a noise draw on that one shared reading
+moves all five deltas together. The healthy beacon shows the
+same pattern (cross-seed standard deviation 2.33 dB, mean
+reported error 0.79 dB), so it is the pairing, not the move's
+position pattern. The 1.0 dB gate was a coin flip on one noise
+draw, and every one of the 125 seeds that miss the move fails
+on the delta gate first — the spread, mean and noisy-cap gates
+all pass there.
+
+"More pairs" is not available at the 1.0 m radius. One-to-one
+matching was measured both ways it can be assigned —
+closest-pair-first and in-order — and both leave only three
+pairs: the two passes cross at the corner, so the fourth and
+fifth closing readings have no unused earlier reading within
+1.0 m, and three pairs are under the five-pair minimum, so the
+revisit route goes silent entirely and the move falls to 6 of
+100 in-sample (4 out of sample), reading through the no-revisit
+fallback instead. A wider radius was not taken up: the fourth
+closing reading's nearest unused earlier reading sits 1.26 m
+away, and a radius that reaches it would pair readings across
+the move's own position pattern, mixing the pattern into the
+delta it is meant to test.
+
+What ships is a gate that knows how noisy five pairs are.
+`_revisit_stable` calls a revisit delta stable when it sits
+within 1.0 dB of zero, or within 1.5 standard errors of it,
+whichever is looser — the same 1.5-SE convention as the sag
+gates — and the standard error is the honest one: the larger
+of the scatter's own error and the count-based one,
+`noise_db * sqrt(1/pairs + 1/distinct_earlier)`. On five pairs
+sharing one earlier reading the count-based error is 2.19 dB,
+so the gate allows 3.29 dB; on forty-one independent pairs it
+is 0.44 dB, so the 1.0 dB floor binds and nothing changes
+there. `_revisit_delta` now also returns how many distinct
+earlier readings the pairs rest on, so the gate can see the
+sharing. The sag route keeps the scatter's error — its
+significance test reads the decline, and the decline's own
+noise is part of the scatter it measures.
+
+Measured behaviour (v0.80.0): 2 dB RSSI noise, beacon D — the
+quadrupled-loop move reads `moved` on 85 of 100 seeds
+in-sample (82 out of sample), up from 35 and 40, identically
+under the readings and distance window units, and the 1.4 m
+move on 13 and 10, up from 4 and 4. Every other single-loop
+tally stands exactly as v0.79.0 left it, on every loop count,
+on either sample — the single-loop move stays at 91/89, the
+doubled loop at 92/84, the slow and fast sags everywhere, the
+healthy walk and the steady offset everywhere. The two- and
+three-loop tallies stand too, except where the gate's other
+edge cuts: a beacon noisier than nominal widens its own gate
+through the scatter's error, so a weak decline can read as
+stable and the spread and mean gates decide instead. Two slow
+sags read `moved` on two loops out of sample (seeds 105 and
+134 — short deltas -1.39 and -1.34 dB at about 1.0 dB SE, real
+declines only about 1.3 standard errors from zero), two noisy
+beacons read `moved` on three loops out of sample (seeds 116
+and 177 — short deltas -1.87 and -1.74 dB at about 1.8 dB SE,
+with short-window means fluked past 1.5 dB), and one noisy
+beacon reads `moved` on the quadrupled loop in-sample. The
+gain is 92 more 7 m moves caught across the two samples
+(and 15 more 1.4 m moves) against 5
+misreads, and the misreads are the evidence genuinely running
+out: a decline 1.3 standard errors from zero cannot be proven
+a decline on that evidence, and a noisy beacon's fluked mean
+cannot be proven a fluke.
+
+Two other gates were measured and rejected alongside the
+shipped one, on the same sweeps:
+
+- The gate on the scatter's error alone — the 1.5-SE test
+  against the error `_revisit_delta` already reports — rescues
+  only 20 of the 125 seeds, taking the move to 46/49, because
+  the scatter's error is the understated one (0.8 dB against
+  the real 2.33 dB). It costs the same one noisy misread
+  in-sample on the quadrupled loop, and gains two small moves.
+  A gate cannot know the noise from an error that understates
+  it.
+- A fixed 2.0 dB gate reads the move on 63/60 — better than
+  35/40 but well under the 85/82 the error-aware gate reads,
+  because 2.0 dB is still inside the delta's 2.33 dB
+  cross-seed spread. And it costs more where the evidence is
+  good: on two loops it reads 8 slow sags as `moved` out of
+  sample (against 6 under the shipped gate, 4 before it) —
+  a real decline of about -1.5 dB sits inside a fixed 2.0 dB
+  "stability" gate, while the error-aware gate knows it is
+  3.4 standard errors from zero and refuses it. A fixed gate
+  loosens the well-evidenced walks to repair the thin ones;
+  the error-aware gate loosens only where the evidence is
+  thin.
+
+The honest error everywhere — the sag route's significance
+test reading the count-based error too — was measured and
+rejected as well: it changes no tally on any cell run, on any
+loop count, on either sample. The sag test's error is the
+scatter's for a reason — it reads the decline, and the
+decline's own noise is part of the scatter it measures — and
+the count-based error only binds where the scatter understates
+it, which is the shared-pairs case the moved gate already
+handles. There is no second repair in it, so the sag route
+keeps the error it had. The next item is the short-window
+moved route's spread gate on a dense walk: the window is 20
+readings, so on
+a quadrupled loop it covers one half-side and the move's
+position pattern collapses inside it — the long route carries
+the verdict there now, and the short route never fires. The
+roadmap grows as new needs surface — the revisit-delta gate is
+the latest addition.

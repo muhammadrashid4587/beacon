@@ -2026,7 +2026,13 @@ class TestDriftClassification(unittest.TestCase):
         # noisy beacon reads battery-sag on 0 seeds now (156,
         # the only one, reads noisy instead), and the slow sag
         # is unchanged at 85 — the gate costs no true sag out
-        # of sample either.
+        # of sample either. The v0.80.0 stability gate costs two
+        # slow sags out of sample (seeds 105 and 134): their
+        # short deltas (-1.39 and -1.34 dB at about 1.0 dB SE)
+        # are real declines, but only about 1.3 standard errors
+        # from zero — the sag's own extra noise widens the
+        # gate — so they read as stable and the spread and mean
+        # gates call them moved instead.
         def tally(build, seeds=range(101, 201)):
             counts = {}
             for seed in seeds:
@@ -2053,8 +2059,8 @@ class TestDriftClassification(unittest.TestCase):
                 s, batteries={"D": BatteryModel(
                     drain_rate_per_hour=0.3)},
                 step_seconds=120.0)),
-            {"battery-sag": 85, "uncertain": 2, "noisy": 5,
-             "healthy": 4, "moved": 4})
+            {"battery-sag": 85, "moved": 6, "noisy": 5,
+             "healthy": 3, "uncertain": 1})
 
     def test_single_loop_out_of_sample_tallies(self):
         # The v0.71.0 repair and its cost, out of sample (seeds
@@ -2480,7 +2486,13 @@ class TestDriftClassification(unittest.TestCase):
         # reads moved on the same 24 as two loops there, and the
         # offset's sag misreads are gone (0, was 2) while the
         # noisy beacon's are halved (1, was 2) — the late-decline
-        # gate's repair holds out of sample too.
+        # gate's repair holds out of sample too. The v0.80.0
+        # stability gate costs two noisy beacons out of sample
+        # (seeds 116 and 177): their short-window means fluke
+        # past 1.5 dB and their short deltas (-1.87 and -1.74 dB
+        # at about 1.8 dB SE) pass the loosened gate as stable —
+        # a noisy beacon's own noise widens its own gate, so the
+        # spread and mean gates decide and sometimes guess wrong.
         self.assertEqual(
             tally(lambda s: self._three_loops(
                 s, batteries=slow_sag, step_seconds=120.0),
@@ -2499,7 +2511,7 @@ class TestDriftClassification(unittest.TestCase):
             {"uncertain": 100})
         self.assertEqual(
             tally(lambda s: noisy(s), seeds=range(101, 201)),
-            {"noisy": 90, "uncertain": 1, "healthy": 9})
+            {"noisy": 90, "moved": 2, "healthy": 8})
 
     def test_late_decline_gate_repairs_offset_sag_misreads(self):
         # The v0.70.0 fix, pinned by seed: on three loops the
@@ -3076,7 +3088,20 @@ class TestDriftClassification(unittest.TestCase):
         # loop (1 alarm in-sample, 2 out of sample) and catches
         # it on about a third of the quadrupled ones (28 and
         # 34) — the window mean only crosses 5 dB once the
-        # battery is nearly dead.
+        # battery is nearly dead. The 4x move's collapse is
+        # repaired in v0.80.0, not by the window but by the
+        # gate: the long-history route's verdict rode the
+        # 5-pair revisit delta, and the five pairs share one
+        # earlier reading, so the 1.0 dB gate was a coin flip
+        # on one noise draw. The stability gate now knows how
+        # noisy five pairs are (see _revisit_stable), so the
+        # 4x move reads moved on 85 in-sample (82 out of
+        # sample) and the 1.4 m move on 13 (10) — and the
+        # doubled loop is unchanged, since its move never
+        # rested on the delta gate. The cost is one noisy
+        # beacon reading moved in-sample on the 4x loop: its
+        # short-window mean flukes past 1.5 dB and its short
+        # delta passes the loosened gate.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
         moved[3] = Beacon("D", 5.0, 7.0)
         small_moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
@@ -3188,11 +3213,24 @@ class TestDriftClassification(unittest.TestCase):
             {"healthy": 100})
         self.assertEqual(
             tally(lambda s: walk(s, 40, beacons=moved))[0],
-            {"moved": 35, "uncertain": 65})
+            {"moved": 85, "uncertain": 15})
         self.assertEqual(
             tally(lambda s: walk(s, 40, beacons=moved),
                   seeds=range(101, 201))[0],
-            {"moved": 40, "uncertain": 60})
+            {"moved": 82, "uncertain": 18})
+        self.assertEqual(
+            tally(lambda s: walk(s, 40, beacons=small_moved))[0],
+            {"healthy": 49, "moved": 13, "uncertain": 38})
+        self.assertEqual(
+            tally(lambda s: walk(s, 40, beacons=small_moved),
+                  seeds=range(101, 201))[0],
+            {"healthy": 51, "moved": 10, "uncertain": 39})
+        self.assertEqual(
+            tally(lambda s: noisy(s, 40))[0],
+            {"noisy": 89, "healthy": 10, "moved": 1})
+        self.assertEqual(
+            tally(lambda s: noisy(s, 40), seeds=range(101, 201))[0],
+            {"noisy": 97, "healthy": 3})
         # The pairs and the dark step, by seed: the doubled
         # loop's sag still has no revisit route (2 pairs), the
         # quadrupled loop's sag has none either — the beacon is
@@ -3472,16 +3510,19 @@ class TestDriftClassification(unittest.TestCase):
         # quadrupled loop the slow sag falls further (89/96
         # against 99/98) and the alarm with it — 0 alarms on
         # either sample, against 28 and 34, because the mean over
-        # the last 24 m never reaches 5 dB — while the move does
-        # not move at all (35/40, the same seeds as under
+        # the last 24 m never reaches 5 dB — while the move
+        # reads 85/82 under distance, the same seeds as under
         # readings: the verdict rides the long-history route and
-        # the binding constraint is the 5-pair revisit delta,
-        # which no window unit touches). The healthy walk stays
-        # healthy and the steady offset stays uncertain at every
-        # length, so the wider window invents nothing. The fast
-        # sag is pinned on the doubled loop only: it goes dark
-        # at step 24, so the quadrupled loop adds no readings
-        # and reads the same tallies there.
+        # the binding constraint was the 5-pair revisit delta,
+        # which the window's unit does not touch — and the
+        # v0.80.0 stability gate repairs it identically under
+        # both units, since the gate reads the delta, not the
+        # window. The healthy walk stays healthy and the steady
+        # offset stays uncertain at every length, so the wider
+        # window invents nothing. The fast sag is pinned on the
+        # doubled loop only: it goes dark at step 24, so the
+        # quadrupled loop adds no readings and reads the same
+        # tallies there.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
         moved[3] = Beacon("D", 5.0, 7.0)
 
@@ -3558,8 +3599,8 @@ class TestDriftClassification(unittest.TestCase):
             (40, "slow_sag", "out"): (
                 {"battery-sag": 96, "uncertain": 1, "noisy": 1,
                  "healthy": 2}, 0),
-            (40, "moved", "in"): ({"moved": 35, "uncertain": 65}, 0),
-            (40, "moved", "out"): ({"moved": 40, "uncertain": 60}, 0),
+            (40, "moved", "in"): ({"moved": 85, "uncertain": 15}, 0),
+            (40, "moved", "out"): ({"moved": 82, "uncertain": 18}, 0),
             (40, "noisy", "in"): ({"noisy": 100}, 0),
             (40, "noisy", "out"): ({"noisy": 100}, 0),
             (40, "healthy", "in"): ({"healthy": 100}, 0),
