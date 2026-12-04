@@ -5728,6 +5728,87 @@ moved route's spread gate on a dense walk: the window is 20
 readings, so on
 a quadrupled loop it covers one half-side and the move's
 position pattern collapses inside it — the long route carries
-the verdict there now, and the short route never fires. The
-roadmap grows as new needs surface — the revisit-delta gate is
-the latest addition.
+the verdict there now, and the short route never fires. The roadmap grows as new needs surface — the
+revisit-delta gate is the latest addition.
+
+
+## The short-window spread gate on a dense walk
+
+The v0.80.0 notes left the short-window moved route's spread
+gate on a dense walk: the window is 20 readings, so on a
+quadrupled loop it covers one half-side and the move's
+position pattern collapses inside it — the long route carries
+the verdict there now, and the short route never fires.
+v0.81.0 takes the measurement, and the spread gate is not
+mistuned: it has nothing to separate. On the quadrupled loop
+the move's short-window spread and the steady offset's are
+the same distribution — medians 2.05 and 2.01 dB, and 6 of
+100 move seeds clear the 2.5 dB gate in-sample (4 out of
+sample) against 3 and 3 offsets — so no threshold separates
+a move from an offset inside a 3.8 m window; the window holds
+no pattern to spread, only noise. The long route's pattern
+rescue cannot transfer either: the window runs down one side,
+so the plane fit is degenerate — x constant along the side —
+and explains exactly 0.00 of the residual variance on every
+seed, move and offset alike, on either sample. The short
+route carries the single and doubled loops (91/89 and 92/84,
+every moved verdict through the short route), where the window
+spans 23.2 m and 7.6 m and the pattern shows inside it; on
+the quadrupled loop it fires on 0 seeds and the long route
+carries 85/82. The gate's silence there is correct — the
+window holds no pattern — and the long route already fires
+first on the same seeds, so dropping the spread gate would
+change no verdict: the missed seeds fail the stability gate,
+which both routes share.
+
+Three repairs were measured and rejected alongside the
+gate itself, on the same sweeps:
+
+- The stability gate at 2.0 standard errors instead of 1.5
+  reads the quadrupled-loop move on 90/92, up from 85/82,
+  and the 1.4 m move on 14/10, up from 13/10 — but it costs
+  four more slow sags reading `moved` on repeated two-loop
+  walks (one in-sample, three out of sample, on top of the
+  six already there), a dying battery misdiagnosed as a
+  moved beacon, which sends a technician to re-survey
+  instead of replacing a cell. And 2.0 breaks the 1.5-SE
+  convention every other gate in the classifier uses — it is
+  a retune of the gate v0.80.0 just shipped, chosen for the
+  tally rather than for a reason. The gate is calibrated:
+  on five shared pairs it passes 85%, against the Gaussian
+  87% at 1.5 standard errors, so the misses are the tail of
+  the convention, not a miscalibration — and the gains land
+  on the dense single loop, an artificial construction,
+  while the costs land on the repeated two-loop walk, the
+  realistic one, which already reads the move on 100/100.
+- The level shift across the window boundary — the window's
+  mean minus the mean of the 20 readings before it —
+  separates on the quadrupled loop alone (100/100 moves at
+  +2.06 dB or more, against 4/100 offsets at +1.0 dB) but
+  not on the doubled loop (medians -0.02 and +0.10 dB), and
+  it changes no verdict even there: the long route fires
+  first on the same seeds, and the missed seeds fail the
+  stability gate, which a level shift does not replace. A
+  level shift is not a stability test — time and position
+  are confounded on one pass, so it cannot tell a move the
+  other way from a sag, and its sign depends on where the
+  walk ends relative to the move. It is a fitted statistic
+  for one walk, not a signature.
+- Running the short route before the noisy check would take
+  the doubled-loop move's 8 noisy seeds to `moved` — but
+  23 noisy-beacon seeds in-sample (12 out of sample) would
+  flip from `noisy` to `moved` with them, since a noisy
+  beacon's short mean flukes past 1.5 dB that often and its
+  short spread sits in the moved band. The ordering is
+  load-bearing: the noisy check is what keeps a beacon whose
+  readings have gone unreliable from reading as a beacon
+  that moved.
+
+The honest limit stands as v0.80.0 left it: on a dense
+single loop the five pairs share one earlier reading, so a
+longer history adds no new pairs — the long delta is the
+same five pairs the short delta is — and the fix is more
+passes, not a sharper threshold. A repeated walk already
+reads the move on 100/100 on two loops and three. The
+roadmap grows as new needs surface — the short-window
+spread gate, measured, is the latest addition.

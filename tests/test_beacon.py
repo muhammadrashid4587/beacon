@@ -68,7 +68,7 @@ from beacon import (
     write_track_replay,
 )
 from beacon.simulate import rectangular_walk
-from beacon.drift import _late_decline, _spread_growth
+from beacon.drift import _late_decline, _position_pattern_r2, _spread_growth
 from beacon.export import _drift_classifications_from_dict
 
 # Four corner beacons in a 20 x 12 m ward, matching the CLI defaults.
@@ -3265,6 +3265,112 @@ class TestDriftClassification(unittest.TestCase):
         for step in steps:
             monitor.feed(step)
         self.assertEqual(monitor.classify("D").revisit_pairs, 5)
+
+    def test_short_window_moved_route_silent_on_the_dense_walk(self):
+        # The short-window moved route's spread gate, measured
+        # (v0.81.0): on a quadrupled loop the 20-reading window
+        # covers one half-side (3.8 m), so the move's position
+        # pattern collapses inside it and the short route never
+        # fires — the long route carries every moved verdict
+        # there (85 in-sample, 82 out of sample), while on the
+        # single and doubled loops the short route carries them
+        # all (91/89 and 92/84). The spread gate is not
+        # mistuned: the move's short-window spread and the
+        # steady offset's are the same distribution (medians
+        # 2.05 and 2.01 dB; 6 of 100 move seeds clear the 2.5 dB
+        # gate in-sample, 4 out of sample, against 3 and 3
+        # offsets), so no threshold separates them — the window
+        # holds no pattern to spread, only noise. The long
+        # route's pattern rescue cannot transfer either: the
+        # window runs down one side, so the plane fit is
+        # degenerate and explains exactly 0.00 of the residual
+        # variance on every seed, move and offset alike. A
+        # future change that shifts these counts must update
+        # this test and the README deliberately, not silently.
+        moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
+        moved[3] = Beacon("D", 5.0, 7.0)
+
+        def walk(seed, sps, beacons=None, offset_db=0.0):
+            loop = rectangular_walk(20.0, 12.0, sps)
+            steps = simulate_walk(loop, beacons or BEACONS,
+                                  noise_db=2.0, seed=seed)
+            if offset_db:
+                for step in steps:
+                    step["rssi"]["D"] += offset_db
+            monitor = DriftMonitor(BEACONS)
+            for step in steps:
+                monitor.feed(step)
+            return monitor, steps
+
+        def window_r2(steps):
+            # The plane fit over the window's own readings —
+            # the last 20 steps, which are the window when the
+            # beacon is heard throughout.
+            entries = []
+            for seq, step in enumerate(steps[-20:]):
+                x, y = step["true"]
+                residual = (step["rssi"]["D"]
+                            - distance_to_rssi(math.dist(
+                                (x, y), (0.0, 12.0))))
+                entries.append((seq, x, y, 0, residual))
+            return _position_pattern_r2(entries)
+
+        def route(result):
+            if result.verdict != "moved":
+                return None
+            return ("long" if result.reason.startswith("over the longer")
+                    else "short")
+
+        for seeds, want_long, want_clears in (
+                (range(1, 101), 85, 6), (range(101, 201), 82, 4)):
+            long_n = short_n = clears = 0
+            max_r2 = 0.0
+            for seed in seeds:
+                monitor, steps = walk(seed, 40, beacons=moved)
+                result = monitor.classify("D")
+                if route(result) == "long":
+                    long_n += 1
+                elif route(result) == "short":
+                    short_n += 1
+                if result.residual_std_db > 2.5:
+                    clears += 1
+                max_r2 = max(max_r2, window_r2(steps))
+            self.assertEqual((long_n, short_n), (want_long, 0), seeds)
+            self.assertEqual(clears, want_clears, seeds)
+            self.assertEqual(max_r2, 0.0, seeds)
+        # The steady offset's window is the same story: its
+        # spread clears the gate on 3 seeds per sample, its
+        # plane fit is degenerate too, and it never reads moved.
+        for seeds in (range(1, 101), range(101, 201)):
+            clears = 0
+            max_r2 = 0.0
+            for seed in seeds:
+                monitor, steps = walk(seed, 40, offset_db=6.0)
+                result = monitor.classify("D")
+                self.assertEqual(result.verdict, "uncertain", seed)
+                if result.residual_std_db > 2.5:
+                    clears += 1
+                max_r2 = max(max_r2, window_r2(steps))
+            self.assertEqual(clears, 3, seeds)
+            self.assertEqual(max_r2, 0.0, seeds)
+        # The contrast: on the single and doubled loops the
+        # short route carries every moved verdict — the window
+        # spans 23.2 m and 7.6 m there, so the pattern shows
+        # inside it and the spread gate passes.
+        for sps, want in ((10, (91, 89)), (20, (92, 84))):
+            for seeds, want_moved in (
+                    (range(1, 101), want[0]),
+                    (range(101, 201), want[1])):
+                long_n = short_n = 0
+                for seed in seeds:
+                    result = walk(seed, sps, beacons=moved)[0] \
+                        .classify("D")
+                    if route(result) == "long":
+                        long_n += 1
+                    elif route(result) == "short":
+                        short_n += 1
+                self.assertEqual((long_n, short_n), (0, want_moved),
+                                 (sps, seeds))
 
     def test_long_walk_fallback_legs_pin_detection_and_bottleneck(self):
         # The longer walks, measured gate by gate (v0.78.0),
