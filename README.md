@@ -6566,3 +6566,167 @@ measured limit of this evidence, pending longer walks. The
 next item is the non-decisive flip. The roadmap grows as new
 needs surface — the long-history restart is the latest
 addition.
+
+## The non-decisive flip is re-tested until it turns decisive
+
+The v0.87.0 notes left the non-decisive flip as the open
+thread, and said no measured statistic separates a genuine
+flip from a noise flip. Two more statistics were measured
+since, and both agree with that sentence. Flip persistence
+— how many consecutive steps the new pick holds before it
+flips back — does not separate them: the 20-step tally
+window makes any flip sticky, genuine or not, so a
+non-decisive flip to the quiet beacon holds a median 19
+steps on a one-loop mid-walk-quiet walk, and a noise flip
+on a healthy walk holds a median 8–10 — and on two loops
+the healthy flips hold a median 20–23, with 40–50 of 100
+seeds holding one for 10 steps or more, so a confirmation
+that waits for the pick to hold would restart the window
+and the history on half of all healthy walks, the churn
+the v0.87.0 notes rejected for restarting on any switch.
+And the flip-time score ratio — the new pick's mean score
+over the runner-up's at the switch — sits at medians
+0.80–0.83 on both genuine and noise flips, the same
+non-separation the v0.86.0 notes measured for the
+five-step ratio.
+
+What ships is not a new gate but the old gate, applied
+continuously. The decisive test only ever ran at the
+switch instant, inside the branch that changes the pick —
+and at that instant the tally window still holds
+pre-change steps, so a real change of reference often
+fails the margin there and the restart never fires. A
+switch that does not clear the margin now arms a pending
+flip (`LiveTracker._drift_pending_flip`), and the pick is
+re-tested on every later settled step against the same
+third: the moment the window has turned over enough
+post-change steps for the pick to beat every other
+exclusion by a third, the window and the long history
+restart against the new reference, late rather than never.
+A pending flip whose pick moves on again is dropped, and
+a pick that never turns decisive is never restarted — the
+restart only ever fires on a pick the reference actually
+changed hands to, never on a pick that merely sat
+decisively best while the reference stayed put, so a
+reference that never changed hands is never restarted.
+The re-test separates where persistence did not: on the
+100-seed sweeps it fires on 3–5 of 100 healthy one-loop
+seeds (11–15 on two loops, 19–21 on three), against 23
+of 100 mid-walk-quiet one-loop seeds (15 out of sample),
+49 (35) on two loops and 49 (36) on three — and it fires
+fast, a median 4–5 steps after the switch.
+
+Measured behaviour (simulator, 2 dB RSSI noise, beacon D,
+seeds 1–100 in-sample and 101–200 out of sample — the same
+sweeps as v0.83.0/v0.84.0/v0.85.0/v0.86.0/v0.87.0,
+extended to two and three loops):
+
+| scenario | before | after |
+|---|---|---|
+| two-loop, D quiet from step 40, D `battery-sag` | 50/40 | 6/8 |
+| three-loop, D quiet from step 40, D `battery-sag` | 36/23 | 3/1 |
+| single-loop, D quiet from step 20, D `battery-sag` | 37/32 | 19/18 |
+| single-loop, D quiet from step 20, D end alarm | 65/64 | 62/60 |
+| two-loop, D slow sag 0.3/hr, D `battery-sag` | 12/15 | 8/8 |
+| three-loop, D slow sag 0.3/hr, D `battery-sag` | 47/52 | 24/26 |
+| two-loop, D steady -8 dB offset, D `moved` | 22/36 | 22/35 |
+| three-loop, D steady -8 dB offset, D `moved` | 45/36 | 45/35 |
+| two-loop, D moved 7 m, D `moved` | 73/65 | 72/65 |
+| three-loop, D moved 7 m, D `moved` | 60/65 | 60/67 |
+| two-loop, D with 5 dB extra noise, D `noisy` | 98/98 | 98/98 |
+| three-loop, D with 5 dB extra noise, D `noisy` | 98/98 | 98/98 |
+| healthy walk, D `healthy` (two loops) | 81/66 | 80/66 |
+| healthy walk, D `healthy` (three loops) | 81/75 | 81/75 |
+
+The repair tracks the re-test rate almost exactly: on two
+loops 47 of the non-decisive flips to D in-sample (33 of
+34 out of sample) turn decisive and fire, and the sag
+falls by 44 (32); on three loops the same fires repair
+all but the no-flip seeds, and D reads `battery-sag` on 3
+(1) seeds. The repaired seeds read `uncertain` or `noisy`
+on the flat post-restart history on one and two loops —
+and on three loops `moved` on 32 (27) against 18 (22)
+before, the same verdict a flat -8 dB offset reads
+through the long moved route: the step is gone, but the
+level is still -8 dB, so the beacon reads as moved rather
+than draining. The healthy beacons stay healthy
+throughout: C reads `healthy` on 100 (99) seeds on two
+loops and 98 (99) on three, and its `moved` misreads on
+one loop fall to 20 (20) against 23 (22), since the late
+restart clears the window its spread had been straddling
+too. The fake-sag tallies fall again, not just on the
+quiet walk: B reads `battery-sag` on 7 (6) seeds against
+9 (7) on the steady-offset walk, and C's end alarm rises
+to 99 (100) against 97 (96), because a non-decisive flip
+to the offset beacon that turns decisive restarts the
+window the wrong pick had been feeding. The wrong-beacon
+frames fall a little on the longer walks (84 to 72 on 24
+to 25 seeds on two loops, 97 to 80 on 27 to 26 out of
+sample, 116 to 104 and 126 to 107 on three), since the
+late restart also clears the window for the frames that
+come after the flip — the ones before it settles are
+still out of reach, and on one loop the frames do not
+move at all (64 on 10, 104 on 15).
+
+Three costs were measured and kept. A genuine slow sag
+whose reference flips mid-walk loses its pre-change
+decline evidence, and the re-test fires those restarts
+far more often than the decisive switch alone did: on
+three loops it reads `battery-sag` on 24 (26) seeds
+against 47 (52) before, on two loops 8 (8) against 12
+(15) — the exclusion churns as the sag deepens, and
+each re-test restart cuts the history again, so the long
+sag routes keep seeing only a shallow slice of the
+decline. The alarm does not fall with it: the slow sag
+alarms on 26 (29) seeds on three loops against 21 (22)
+before, and 0 (2) on two loops against 0 (1) — the
+alarm reads the window mean, and a shorter window's
+mean crosses it more often, so the beacon that stops
+being called a sag still pages. The 1.4 m move pays the
+same shorter-history cost on one loop: it reads `moved`
+on 24 (37) against 38 (41), the rest scattering to
+`noisy` and `uncertain` — a sub-threshold move's evidence
+is thin already, and a restart leaves less of it. And
+the one-loop end alarm on the quiet beacon dips a little
+(65 to 62 in-sample, 64 to 60 out of sample): a restart
+late in a short walk leaves a shorter window behind, and
+a shorter window's mean is noisier — on two and three
+loops the alarm does not move (91/83 and 94/82), since
+the window has time to rebuild.
+
+One alternative was measured and rejected alongside the
+shipped one: confirming a non-decisive flip by
+persistence — restarting once the new pick has held for
+10 consecutive steps. It catches nearly as many genuine
+flips (34 of 35 in-sample on one loop, all 47 on two),
+but it fires on 45–50 of 100 healthy two-loop seeds and
+64–69 of 100 healthy three-loop seeds, against 11–15 and
+19–21 for the re-test — the tally window makes a noise
+flip hold just as long as a genuine one, so persistence
+is not evidence of anything, and the restart would land
+on half of all healthy walks for nothing. The flip-time
+score ratio was measured and rejected the same way: its
+medians are 0.80–0.83 on genuine and noise flips alike,
+so no threshold on it separates the two.
+
+Two honest limits stand. A steady +8 dB offset still
+reads `moved` on 76/71 seeds: no measured statistic
+separates it from a move toward the ward on a single
+loop, and the `moved` verdict's fix — a re-survey —
+recalibrates the beacon either way. And the repair is
+still partial by design: on the seeds where the flip
+never turns decisive before the walk ends, and on the
+seeds with no flip at all — 13 (15) of them on one loop,
+4 (6) on two — the history still straddles, so D still
+reads `battery-sag` there, 19 (18) seeds on one loop
+and 6 (8) on two. The next item is the slow sag under
+repeated restarts: a genuine decline whose reference
+keeps changing hands now pays for every re-test restart
+with a slice of its evidence, and the verdict halves
+while the alarm stands — the fix, if there is one, is
+to let a slow decline survive a restart, not to stop
+restarting. The single-loop slow sag stays the weakest
+cell too, barely detected at 1/100 in-sample and 3/100
+out-of-sample, a measured limit of this evidence,
+pending longer walks. The roadmap grows as new needs
+surface — the decisive re-test is the latest addition.

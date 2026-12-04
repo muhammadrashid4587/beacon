@@ -546,6 +546,18 @@ class LiveTracker:
         # window and the long history restart against the new
         # reference.
         self._drift_reference_changed = False
+        # The exclusion a non-decisive switch moved the
+        # reference to, awaiting a decisive re-test — set in
+        # _drift_reference when a switch changes hands without
+        # clearing the decisive margin, cleared when the
+        # re-test fires the restart, when the pick moves on
+        # again, or on reset. A flip whose pick never turns
+        # decisive leaves it armed until the pick moves or
+        # the track is reset; the re-test only ever fires on
+        # the pending pick, never on a pick the reference did
+        # not change hands to, so a reference that never
+        # changed hands is never restarted.
+        self._drift_pending_flip: str | None = None
 
     @property
     def last_position(self) -> LivePosition | None:
@@ -828,7 +840,17 @@ class LiveTracker:
         method records the change in ``_drift_reference_changed``
         and the caller restarts the monitor's rolling window and
         its long history against the new reference, so no window
-        and no long check ever straddles the change.
+        and no long check ever straddles the change. The restart
+        fires at the switch only when the new pick beats every
+        other exclusion by the same third; a switch that does not
+        clear that margin arms ``_drift_pending_flip`` instead,
+        and the pick is re-tested on every later settled step —
+        the tally window still holds pre-change steps at the
+        switch, so a real change of reference can turn decisive
+        a few steps later as the window turns over, and the
+        restart fires then, late rather than never. A pending
+        flip whose pick moves on again is dropped, and a pick
+        that never turns decisive is never restarted.
         When fewer than four beacons were heard on this floor no
         exclusion leaves three to fit from, so the live position
         is the reference — the old behaviour — and when a fit
@@ -894,6 +916,20 @@ class LiveTracker:
                 if (means[best] < DRIFT_CONSENSUS_SWITCH_MARGIN
                         * runner_up):
                     self._drift_reference_changed = True
+                    self._drift_pending_flip = None
+                else:
+                    # The reference changed hands, but the new
+                    # pick does not beat every other exclusion
+                    # by the same third — the tally window still
+                    # holds pre-change steps, so the flip may
+                    # yet turn decisive as the window turns
+                    # over. Remember it: the re-test below runs
+                    # the same decisive test on this pick at
+                    # every later settled step, and fires the
+                    # restart the moment it passes, instead of
+                    # testing only at the switch instant, when
+                    # the window has not caught up yet.
+                    self._drift_pending_flip = best
         # The tally is still settling: every scored exclusion
         # needs its settle share of steps before the monitor is
         # fed, so the first fed reading is already against the
@@ -904,6 +940,37 @@ class LiveTracker:
                for excluded in fits) < DRIFT_CONSENSUS_SETTLE_STEPS:
             return None
         self._drift_settled = True
+        if self._drift_pending_flip is not None:
+            if self._drift_exclusion != self._drift_pending_flip:
+                # The pick moved on again before the pending flip
+                # turned decisive — a flip that does not hold is
+                # noise, and the pick that replaced it arms its
+                # own pending (or fires decisively) above, so
+                # there is nothing left to re-test here.
+                self._drift_pending_flip = None
+            elif (self._drift_pending_flip in means
+                    and len(means) >= 2):
+                # The pending flip, re-tested: the tally window
+                # has turned over enough post-change steps that
+                # the new pick now beats every other exclusion
+                # by a third. The reference changed hands at the
+                # switch, so the window and the long history
+                # straddle it — restart both against the new
+                # reference, late rather than never. A flip
+                # whose pick never turns decisive is left alone:
+                # the same gate that decides a real change of
+                # reference is the one the restart uses, and a
+                # noise flip's tally does not clear it (measured
+                # on the 100-seed sweeps: the re-test fires on
+                # 3-5 of 100 healthy one-loop seeds, against
+                # 23 of 100 mid-walk-quiet ones).
+                runner_up = min(score for excluded, score
+                                in means.items()
+                                if excluded != self._drift_pending_flip)
+                if (means[self._drift_pending_flip]
+                        < DRIFT_CONSENSUS_SWITCH_MARGIN * runner_up):
+                    self._drift_reference_changed = True
+                    self._drift_pending_flip = None
         return fits[self._drift_exclusion]
 
     def _drift_reference_for(self, heard: dict[str, float],
@@ -965,7 +1032,12 @@ class LiveTracker:
         spread carries the step, which reads a healthy beacon
         as moved, and a long history straddling it reads the
         step as a decline, which names a beacon that went
-        quiet in one step a battery sag. The restart throws
+        quiet in one step a battery sag. A switch that does not
+        clear the margin at the switch instant is re-tested on
+        every later settled step, and the restart fires the
+        moment the pick turns decisive — the tally window still
+        holds pre-change steps at the switch, so a real change
+        can turn decisive a few steps later. The restart throws
         the window and the history away — and with them, a
         genuine decline's pre-change readings: a real sag
         spanning the change loses the evidence from before it,
@@ -1044,6 +1116,7 @@ class LiveTracker:
         self._drift_pending.clear()
         self._drift_settled = False
         self._drift_reference_changed = False
+        self._drift_pending_flip = None
         self._plan_t0 = None
         if self._drift_monitor is not None:
             self._drift_monitor.reset()

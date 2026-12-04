@@ -294,10 +294,21 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # what holds it down. The end alarms do not move: the
         # alarm reads the mean, which neither the restart nor
         # the guard touches.
+        #
+        # The decisive re-test (v0.88.0) moves two cells: B's
+        # fake sag falls again (9 to 7 in-sample, 7 to 6 out of
+        # sample) — a non-decisive flip to the offset beacon
+        # that turns decisive a few steps later now restarts the
+        # history too, instead of leaving the step in it — and
+        # C's end alarm rises (97 to 99 in-sample, 96 to 100
+        # out of sample), because the same late restart clears
+        # the window the wrong pick had been feeding. The other
+        # tallies stand: the guard still holds C's fake sag at
+        # 1 (6), and the A and D walks do not move at all.
         expected = {
             "A": ({"A": 97}, {"A": 98}, 1, 0),
-            "B": ({"B": 100}, {"B": 100}, 9, 7),
-            "C": ({"C": 97}, {"C": 96}, 1, 6),
+            "B": ({"B": 100}, {"B": 100}, 7, 6),
+            "C": ({"C": 99}, {"C": 100}, 1, 6),
             "D": ({"D": 87}, {"D": 88}, 1, 0),
         }
         for target, (end_in, end_out, sag_in, sag_out) in (
@@ -359,6 +370,22 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # nothing else moves anywhere in this test. The end alarms
         # are pinned by the tests above and do not move: the alarm
         # reads the mean, which the detrended spread never touches.
+        #
+        # The decisive re-test (v0.88.0) moves three cells. A
+        # healthy walk reads healthy on 74 (75) seeds against 73
+        # (75), its moved misreads falling to 11 (10) against 13
+        # (12) — a non-decisive flip that turns decisive now
+        # restarts the window it had been straddling, so the
+        # healthy beacon it blamed reads healthy instead. The 7 m
+        # move out of sample reads moved on 71 against 72, the
+        # seed going to uncertain. And the 1.4 m move pays the
+        # real cost: it reads moved on 24 (37) against 38 (41),
+        # the rest scattering to noisy and uncertain — a restart
+        # leaves a shorter history behind, and a shorter history
+        # carries less of the sub-threshold move's evidence, so
+        # the verdict that was already at the detection floor
+        # falls further toward it. The noisy beacon, the steady
+        # offsets and the 7 m move in-sample do not move.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
         moved[3] = Beacon("D", 5.0, 7.0)
         moved_small = [Beacon(b.id, b.x, b.y) for b in BEACONS]
@@ -387,8 +414,8 @@ class LiveTrackerDriftTest(unittest.TestCase):
 
         scenarios = (
             ("healthy", {},
-             {"healthy": 73, "moved": 13, "noisy": 1, "uncertain": 13},
-             {"healthy": 75, "moved": 12, "noisy": 4, "uncertain": 9}),
+             {"healthy": 74, "moved": 11, "noisy": 2, "uncertain": 13},
+             {"healthy": 75, "moved": 10, "noisy": 3, "uncertain": 12}),
             ("offset -8", {"modify": lambda s: s["rssi"].__setitem__(
                 "D", s["rssi"]["D"] - 8.0)},
              {"battery-sag": 1, "healthy": 1, "noisy": 24,
@@ -400,12 +427,12 @@ class LiveTrackerDriftTest(unittest.TestCase):
              {"moved": 71, "noisy": 29}),
             ("moved 7m", {"beacons": moved},
              {"moved": 78, "noisy": 19, "uncertain": 3},
-             {"moved": 72, "noisy": 25, "uncertain": 3}),
+             {"moved": 71, "noisy": 25, "uncertain": 4}),
             ("moved 1.4m", {"beacons": moved_small},
-             {"healthy": 20, "moved": 38, "noisy": 23,
-              "uncertain": 19},
-             {"healthy": 13, "moved": 41, "noisy": 24,
-              "uncertain": 22}),
+             {"healthy": 20, "moved": 24, "noisy": 32,
+              "uncertain": 24},
+             {"healthy": 13, "moved": 37, "noisy": 23,
+              "uncertain": 27}),
         )
         for name, kwargs, want_in, want_out in scenarios:
             for seeds, want in ((range(1, 101), want_in),
@@ -499,15 +526,41 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # a history longer than the window) costs nothing here:
         # on the seeds without a flip the history is the whole
         # 40-reading walk.
+        #
+        # The decisive re-test (v0.88.0) repairs the
+        # non-decisive seeds the same way: a flip that does not
+        # clear the margin at the switch is re-tested on every
+        # later settled step, and the restart fires the moment
+        # the tally window has turned over enough post-change
+        # steps for the pick to turn decisive — 22 of the 35
+        # non-decisive flips to D in-sample (15 of 28 out of
+        # sample) fire before the walk ends, at a median 5 (4)
+        # steps after the switch. D's battery-sag falls to 19
+        # (18) from 37 (32), the repaired seeds reading
+        # uncertain or noisy on the flat post-restart history,
+        # and C's moved falls to 20 (20) from 23 (22), since
+        # the late restart clears the window C's spread had
+        # been straddling too. The repair is still partial by
+        # design: on the seeds where the flip never turns
+        # decisive before the walk ends, and on the 13 (15)
+        # seeds with no flip at all, the history still
+        # straddles, so D still reads battery-sag there. The
+        # end alarm on D dips a little (65 to 62 in-sample, 64
+        # to 60 out of sample): a restart late in a short walk
+        # leaves a shorter window behind, and a shorter window's
+        # mean is noisier. The wrong-beacon frames do not move
+        # (64 on 10, 104 on 15): they happen before the flip
+        # settles, and no restart — decisive or re-tested —
+        # can reach those.
         expected = (
-            ({"battery-sag": 37, "healthy": 18, "uncertain": 32,
-              "noisy": 13},
-             {"healthy": 70, "moved": 23, "uncertain": 5, "noisy": 2},
-             65, 3, 64, 10),
-            ({"battery-sag": 32, "healthy": 17, "uncertain": 29,
-              "noisy": 22},
-             {"healthy": 73, "moved": 22, "uncertain": 4, "noisy": 1},
-             64, 9, 104, 15),
+            ({"battery-sag": 19, "healthy": 18, "uncertain": 44,
+              "noisy": 19},
+             {"healthy": 71, "moved": 20, "uncertain": 8, "noisy": 1},
+             62, 3, 64, 10),
+            ({"battery-sag": 18, "healthy": 19, "uncertain": 40,
+              "noisy": 23},
+             {"healthy": 72, "moved": 20, "uncertain": 7, "noisy": 1},
+             60, 9, 104, 15),
         )
         for seeds, want in ((range(1, 101), expected[0]),
                             (range(101, 201), expected[1])):
@@ -585,15 +638,36 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # seeds where the flip is not decisive no restart fires
         # and the history still straddles, so D still reads
         # battery-sag there.
+        #
+        # The decisive re-test (v0.88.0) closes the
+        # non-decisive remainder on the longer walk: with 40
+        # post-change steps the tally window has room to turn
+        # over, so all 47 of the non-decisive flips to D
+        # in-sample (33 of 34 out of sample) turn decisive and
+        # fire the restart, at a median 4 (5) steps after the
+        # switch — D's battery-sag falls to 6 (8) from 50 (40),
+        # the seeds that remain being the ones with no flip at
+        # all (4 and 6 seeds, where D reads battery-sag on 4
+        # and 6 of them) and the one out-of-sample seed whose
+        # flip never turns decisive. The repaired seeds read
+        # uncertain (64 and 70) or noisy (29 and 19) on the
+        # flat post-restart history. The end alarm does not move
+        # (91 and 83): on the longer walk the restarted window
+        # has time to rebuild. The wrong-beacon frames fall a
+        # little (84 to 72 in-sample, 97 to 80 out of sample),
+        # on 25 (26) seeds against 24 (27): the late restart
+        # also clears the window for the frames that come after
+        # the flip, while the ones before it settles are still
+        # out of reach.
         expected = (
-            ({"battery-sag": 50, "uncertain": 31, "noisy": 18,
+            ({"battery-sag": 6, "uncertain": 64, "noisy": 29,
               "healthy": 1},
              {"healthy": 100},
-             91, 0, 84, 24),
-            ({"uncertain": 46, "battery-sag": 40, "noisy": 12,
-              "healthy": 2},
+             91, 0, 72, 25),
+            ({"uncertain": 70, "battery-sag": 8, "noisy": 19,
+              "healthy": 3},
              {"healthy": 99, "uncertain": 1},
-             83, 0, 97, 27),
+             83, 0, 80, 26),
         )
         for seeds, want in ((range(1, 101), expected[0]),
                             (range(101, 201), expected[1])):
@@ -646,6 +720,54 @@ class LiveTrackerDriftTest(unittest.TestCase):
                              f"seeds {seeds.start}-{seeds.stop - 1}")
             self.assertEqual(wrong_seeds, want_seeds,
                              f"seeds {seeds.start}-{seeds.stop - 1}")
+
+    def test_non_decisive_flip_retested_until_decisive(self):
+        # Seed 1, one loop, D going 8 dB quiet at step 20: the
+        # exclusion switches to D at step 21 without clearing
+        # the decisive margin — no restart fires at the switch
+        # — and the pick turns decisive three steps later, at
+        # step 24, when the tally window has turned over enough
+        # post-change steps. The re-test fires the restart
+        # then: D's long history holds only the 16 post-restart
+        # readings, and D reads noisy on the flat history
+        # instead of battery-sag on the straddled one.
+        steps = _walk(1)
+        for step in steps[20:]:
+            step["rssi"]["D"] -= 8.0
+        monitor = DriftMonitor(BEACONS)
+        tracker = LiveTracker(PositioningEngine(BEACONS),
+                              drift_monitor=monitor)
+        for i, step in enumerate(steps):
+            tracker.feed(step["rssi"], float(i))
+        self.assertEqual(
+            monitor.classify("D").long_history_readings, 16)
+        self.assertEqual(
+            {c.id: c.verdict
+             for c in tracker.drift_classifications()}["D"],
+            "noisy")
+
+    def test_non_decisive_flip_that_flips_back_never_restarts(self):
+        # Seed 8, two healthy loops: the exclusion switches to
+        # B at step 21 without clearing the decisive margin,
+        # and flips back to A at step 40 before the pick ever
+        # turns decisive — a flip that does not hold is noise,
+        # and the pending flip is dropped when the pick moves
+        # on. No restart fires anywhere on the walk: D's long
+        # history holds the whole 80 readings, and D reads
+        # healthy.
+        steps = simulate_walk(rectangular_walk(20.0, 12.0, 10) * 2,
+                              BEACONS, noise_db=2.0, seed=8)
+        monitor = DriftMonitor(BEACONS)
+        tracker = LiveTracker(PositioningEngine(BEACONS),
+                              drift_monitor=monitor)
+        for i, step in enumerate(steps):
+            tracker.feed(step["rssi"], float(i))
+        self.assertEqual(
+            monitor.classify("D").long_history_readings, 80)
+        self.assertEqual(
+            {c.id: c.verdict
+             for c in tracker.drift_classifications()}["D"],
+            "healthy")
 
     def test_fewer_than_four_beacons_falls_back(self):
         # Only three beacons heard: no exclusion leaves three to
