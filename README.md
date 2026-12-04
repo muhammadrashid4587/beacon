@@ -6314,3 +6314,102 @@ decline, so the beacons that miss the sag call read healthy
 instead of noisy — while the sag call itself (20/19) and its
 alarm (0/1) do not move. The roadmap grows as new needs
 surface — the detrended spread is the latest addition.
+
+## The monitor restarts its window when the reference changes hands
+
+The v0.85.0 notes left one honest limit: on the mid-walk
+quiet walk the healthy C reads `moved` on 36/36 seeds.
+v0.86.0 ships the fix. The problem was the window, not the
+reference: when D goes 8 dB quiet at step 20 the consensus
+exclusion flips from C to D, and the rolling window straddles
+the flip — its spread carries the step, so the healthy
+beacon whose window mixes two references reads as moved.
+The fix is to restart the window, not the monitor: when the
+exclusion changes hands after the tally has settled, the
+monitor's rolling window restarts against the new reference
+— the window rebuilds from the change instead of carrying
+the step — while the long history and the revisit history are
+kept, so the decline a sag rests on survives the change. The
+restart fires only on a decisive flip: the new pick must beat
+every other exclusion by the same third the tally uses to
+switch (a score ratio under 0.67), not just the incumbent —
+a flip between near-equal fits is noise, and the window is
+left alone. The restart touches only the floor whose
+reference changed hands: another floor's windows were fed
+against that floor's own reference, and clearing them would
+unmonitor a floor the walk has already left — the multifloor
+walk caught the unscoped version, where a flip on floor 1
+emptied floor 0's window and its status went silent.
+
+Measured behaviour (simulator, 2 dB RSSI noise, default
+40-step ward walk, beacon D, seeds 1–100 in-sample and
+101–200 out of sample — the same sweeps as v0.83.0/v0.84.0/
+v0.85.0):
+
+| scenario | before | after |
+|---|---|---|
+| mid-walk quiet, healthy C `moved` | 36/36 | 23/22 |
+| mid-walk quiet, D end alarm | 60/61 | 65/64 |
+| mid-walk quiet, D `battery-sag` | 75/73 | 72/71 |
+| mid-walk quiet, other end alarms | 4/9 | 3/9 |
+| mid-walk quiet, wrong-beacon frames | 59 on 8 / 107 on 13 | 64 on 10 / 104 on 15 |
+| healthy walk (D) | `healthy` 76/79, `uncertain` 10/6 | `healthy` 73/75, `uncertain` 13/9 |
+| D moved 7 m | `moved` 80/75, `noisy` 18/22 | `moved` 78/72, `noisy` 19/25 |
+| D moved 1.4 m | `moved` 45/43, `noisy` 17/21 | `moved` 38/39, `noisy` 23/24 |
+| D with 5 dB extra noise | `noisy` 97/96 | `noisy` 96/96 |
+| D steady ±8 dB offset | unchanged | unchanged |
+
+The fake-sag tallies do not move (A 3/2, B 15/14, C 2/6, D
+1/0), and the end alarms on the steady-offset walks improve:
+B alarms on 100/100 seeds in both samples, with no
+wrong-beacon end alarm (was 95 with C on 4, 96 with C on 1),
+and C on 97/96 (was 93/94), because a decisive flip to the
+offset beacon restarts the window the wrong pick had been
+feeding. Three costs were measured and kept. A healthy walk
+reads `healthy` on 73/75 seeds against 76/79 before, the
+rest going to `uncertain` — a restart leaves a shorter window
+behind, and a shorter window's mean clears the uncertain gate
+more often — while the `moved` misreads stand at 13/12. The
+1.4 m move reads `moved` on 38/39 against 45/43, and its end
+alarm rises to 8/9 against 1/4: on a shorter window the mean
+is noisier, so a sub-threshold move crosses the alarm more
+often and its verdict scatters to `noisy` and `uncertain`.
+And the wrong-beacon frames on the mid-walk walk stand at 64
+on 10 seeds (104 on 15), against 59 on 8 (107 on 13): most of
+them happen before the flip settles (44 of 64 in-sample, 57
+of 104 out of sample), while the exclusion is still turning
+over, and no restart can reach those.
+
+One alternative was measured and rejected alongside the
+shipped one: the full re-read — reset the monitor and feed
+the whole walk again against the new reference. It reads the
+same on the mid-walk C (`moved` 23/22) and better on the
+mid-walk D alarm (69/68) and the healthy walk (75/77), but it
+resurrects the steady-offset fake sag the settle-and-flush
+fixed: the C walk reads `battery-sag` on 9/18 seeds against
+2/6, and the A walk's sags fall to 1/0 against 3/2. Re-reading
+makes the reference error coherent across the whole history,
+and the walk's position over time turns it into a fake decline
+— the window restart keeps the wins without that cost. Two
+other measurements close the +8 dB offset thread for now: the
+R² of a plane fit does not separate a steady offset from a
+move through the live track (medians 0.29 for the offset,
+0.36 for a 7 m move, 0.23 for a healthy walk — the
+distributions overlap fully), the long detrended spread does
+not either (3.34 dB against 3.11 dB), and the recent-five-step
+score ratio does not separate a genuine flip from a noise
+flip (medians near 0.50 on both) — the tally ratio is the
+better gate, and it is the one the restart uses.
+
+Two honest limits stand. A steady +8 dB offset still reads
+`moved` on 76/71 seeds: no measured statistic separates it
+from a move toward the ward on a single loop, and the
+`moved` verdict's fix — a re-survey — recalibrates the
+beacon either way. And the long history still straddles a
+flip: the restart clears only the rolling window, so on a
+longer live track the long-history checks read a history
+mixed across two references — on a single loop they are
+silent, since the long checks need revisits the loop never
+makes, and the longer track is the next item. The roadmap
+grows as new needs surface — the window restart is the
+latest addition.

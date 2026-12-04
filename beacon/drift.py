@@ -1593,6 +1593,33 @@ class DriftMonitor:
             history.clear()
         self._seq = 0
 
+
+    def reset_windows(self, floor: int) -> None:
+        """Forget the rolling windows on one floor only — the
+        readings the alarm and the classification's short window
+        rest on — and keep the long history and the revisit
+        history.
+
+        A live track's consensus reference can change hands
+        mid-walk, and a rolling window that straddles the change
+        mixes two references: its spread carries the step, which
+        reads a healthy beacon as moved. Restarting the window
+        against the new reference removes the step, while the
+        long history keeps the decline a sag rests on — the
+        long checks need the whole walk, and a window that
+        straddles the change is the misread, not the history.
+        The restart touches only the floor whose reference
+        changed hands: another floor's windows were fed against
+        that floor's own reference, and clearing them would
+        unmonitor a floor the walk has already left. The long
+        history still straddles the change; on a single loop it
+        carries no verdict, since the long checks need revisits
+        the loop never makes.
+        """
+        for windows in self._observations.values():
+            observations = windows.get(floor)
+            if observations is not None:
+                observations.clear()
     def fresh(self) -> "DriftMonitor":
         """An empty monitor with the same tuning as this one — the
         same window, threshold, minimum samples, noise level and

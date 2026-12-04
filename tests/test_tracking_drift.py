@@ -269,10 +269,19 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # beacons the offset reads battery-sag on 21 of 100
         # seeds in-sample (22 out of sample), against 90 before
         # the settle-and-flush, with the end alarms unchanged.
+        # The window restart (v0.86.0) leaves the sag tallies
+        # exactly where they were — the long history keeps the
+        # decline evidence, so a restart costs no sag call — and
+        # repairs the end alarms on the B and C walks: B alarms
+        # on 100 of 100 seeds in both samples, with no
+        # wrong-beacon end alarm (was 95 with C on 4, 96 with C
+        # on 1), and C on 97 and 96 (was 93 and 94), because a
+        # decisive flip to the offset beacon restarts the window
+        # the wrong pick had been feeding.
         expected = {
             "A": ({"A": 97}, {"A": 98}, 3, 2),
-            "B": ({"B": 95, "C": 4}, {"B": 96, "C": 1}, 15, 14),
-            "C": ({"C": 93}, {"C": 94}, 2, 6),
+            "B": ({"B": 100}, {"B": 100}, 15, 14),
+            "C": ({"C": 97}, {"C": 96}, 2, 6),
             "D": ({"D": 87}, {"D": 88}, 1, 0),
         }
         for target, (end_in, end_out, sag_in, sag_out) in (
@@ -305,10 +314,10 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # as noise. A steady -8 dB offset on D reads uncertain on
         # 74 of 100 seeds in-sample (71 out of sample), against
         # noisy on 85 (89) before, and a beacon moved 7 m reads
-        # moved on 80 (75), against 13 (6) before — it escapes
+        # moved on 78 (72), against 13 (6) before — it escapes
         # the noisy gate now and the moved check reads its raw
         # spread. A genuinely noisy beacon still reads noisy on
-        # 97 (96), against 99 (100): its extra noise is white and
+        # 96 (96), against 99 (100): its extra noise is white and
         # no pattern fit removes it. The one lateral shift is a
         # steady +8 dB offset, which reads moved on 76 (71)
         # against noisy on 86 (88) before: a positive offset is
@@ -317,7 +326,16 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # gate, and the fallback (a louder mean, no revisits)
         # cannot tell them apart — the verdict stays a hint, and
         # a re-survey the moved verdict asks for recalibrates the
-        # beacon either way. The end alarms are pinned by the
+        # beacon either way. The window restart (v0.86.0) moves
+        # the tallies a little: a healthy walk reads healthy on
+        # 73 (75) against 76 (79) before, the rest going to
+        # uncertain — a restart leaves a shorter window behind,
+        # and a shorter window's mean clears the uncertain gate
+        # more often — while the moved misreads stand at 13
+        # (12); the 1.4 m move reads moved on 38 (39) against
+        # 45 (43), the rest going to noisy and uncertain on a
+        # shorter window; and the 7 m move reads moved on 78
+        # (72) against 80 (75). The end alarms are pinned by the
         # tests above and do not move: the alarm reads the mean,
         # which the detrended spread never touches.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
@@ -348,8 +366,8 @@ class LiveTrackerDriftTest(unittest.TestCase):
 
         scenarios = (
             ("healthy", {},
-             {"healthy": 76, "moved": 13, "noisy": 1, "uncertain": 10},
-             {"healthy": 79, "moved": 12, "noisy": 3, "uncertain": 6}),
+             {"healthy": 73, "moved": 13, "noisy": 1, "uncertain": 13},
+             {"healthy": 75, "moved": 12, "noisy": 4, "uncertain": 9}),
             ("offset -8", {"modify": lambda s: s["rssi"].__setitem__(
                 "D", s["rssi"]["D"] - 8.0)},
              {"battery-sag": 1, "healthy": 1, "noisy": 24,
@@ -360,13 +378,13 @@ class LiveTrackerDriftTest(unittest.TestCase):
              {"moved": 76, "noisy": 24},
              {"moved": 71, "noisy": 29}),
             ("moved 7m", {"beacons": moved},
-             {"moved": 80, "noisy": 18, "uncertain": 2},
-             {"moved": 75, "noisy": 22, "uncertain": 3}),
+             {"moved": 78, "noisy": 19, "uncertain": 3},
+             {"moved": 72, "noisy": 25, "uncertain": 3}),
             ("moved 1.4m", {"beacons": moved_small},
-             {"healthy": 21, "moved": 45, "noisy": 17,
-              "uncertain": 17},
-             {"healthy": 18, "moved": 43, "noisy": 21,
-              "uncertain": 18}),
+             {"healthy": 20, "moved": 38, "noisy": 23,
+              "uncertain": 19},
+             {"healthy": 15, "moved": 39, "noisy": 24,
+              "uncertain": 22}),
         )
         for name, kwargs, want_in, want_out in scenarios:
             for seeds, want in ((range(1, 101), want_in),
@@ -380,7 +398,7 @@ class LiveTrackerDriftTest(unittest.TestCase):
                                  f"{name} seeds "
                                  f"{seeds.start}-{seeds.stop - 1}")
         for seeds, want in ((range(1, 101),
-                             {"healthy": 2, "moved": 1, "noisy": 97}),
+                             {"healthy": 3, "moved": 1, "noisy": 96}),
                             (range(101, 201),
                              {"healthy": 4, "noisy": 96})):
             counts = {}
@@ -395,8 +413,9 @@ class LiveTrackerDriftTest(unittest.TestCase):
     def test_quiet_beacon_mid_walk_sweep(self):
         # D goes 8 dB quiet halfway through the walk (step 20 of
         # 40): the consensus has one window of readings to work
-        # with, and still lands the alarm on D on 60 of 100 seeds
-        # in-sample (61 out of sample), against 2 under the old
+        # with, and still lands the alarm on D on 65 of 100 seeds
+        # in-sample (64 out of sample), against 60 (61) before
+        # the window restart (v0.86.0) and 2 under the old
         # live-position reference. A handful of seeds alarm on A
         # or C instead — the exclusion is still settling when the
         # walk ends — but the miss rate is the short walk, not a
@@ -416,6 +435,89 @@ class LiveTrackerDriftTest(unittest.TestCase):
             self.assertLessEqual(sum(n for b, n in end.items()
                                      if b != "D"), 10,
                                  f"seeds {seeds.start}-{seeds.stop - 1}")
+
+    def test_mid_walk_quiet_verdicts_pin_window_restart(self):
+        # The same mid-walk failure, verdict by verdict: when D
+        # goes quiet at step 20 the rolling window straddles the
+        # exclusion flip, and its spread carries the step — the
+        # healthy C read moved on 36 of 100 seeds in-sample (36
+        # out of sample) before the restart. Restarting the
+        # window against the new reference drops that to 23 (22),
+        # against 23 (22) under the full re-read too — the
+        # gate, not the restart, decides the verdict — while D
+        # still reads battery-sag on 72 (71) seeds, against 75
+        # (73) before. The restart is a window fix, not a
+        # history rewrite, so the long evidence the sag rests on
+        # survives it: re-reading the whole walk against the new
+        # reference instead reads a steady offset as a decline on
+        # 9 (18) seeds of the C walk, pinned by the fake-sag
+        # test, which the restart leaves at 2 (6). The
+        # wrong-beacon frames — a live alarm on A, B or C while D
+        # is the failing beacon — stand at 64 frames on 10 seeds
+        # (104 on 15), against 59 on 8 (107 on 13) before: most
+        # of them happen before the flip settles (44 of 64
+        # in-sample, 57 of 104 out of sample), while the
+        # exclusion is still turning over, and no restart can
+        # reach those.
+        expected = (
+            ({"battery-sag": 72, "healthy": 18, "uncertain": 9,
+              "noisy": 1},
+             {"healthy": 70, "moved": 23, "uncertain": 5, "noisy": 2},
+             65, 3, 64, 10),
+            ({"battery-sag": 71, "healthy": 17, "uncertain": 6,
+              "noisy": 6},
+             {"healthy": 73, "moved": 22, "uncertain": 4, "noisy": 1},
+             64, 9, 104, 15),
+        )
+        for seeds, want in ((range(1, 101), expected[0]),
+                            (range(101, 201), expected[1])):
+            verdicts_d: dict[str, int] = {}
+            verdicts_c: dict[str, int] = {}
+            end_d = 0
+            end_other = 0
+            wrong_frames = 0
+            wrong_seeds = 0
+            for seed in seeds:
+                steps = _walk(seed)
+                for step in steps[20:]:
+                    step["rssi"]["D"] -= 8.0
+                tracker, positions = _run(steps)
+                seed_wrong = 0
+                for position in positions:
+                    if position is None:
+                        continue
+                    for alarm in position.drift_alarms:
+                        if alarm.id != "D":
+                            seed_wrong += 1
+                wrong_frames += seed_wrong
+                if seed_wrong:
+                    wrong_seeds += 1
+                for c in tracker.drift_classifications():
+                    if c.id == "D":
+                        verdicts_d[c.verdict] = verdicts_d.get(
+                            c.verdict, 0) + 1
+                    elif c.id == "C":
+                        verdicts_c[c.verdict] = verdicts_c.get(
+                            c.verdict, 0) + 1
+                for alarm in tracker.drift_alarms:
+                    if alarm.id == "D":
+                        end_d += 1
+                    else:
+                        end_other += 1
+            (want_d, want_c, want_end_d, want_end_other,
+             want_frames, want_seeds) = want
+            self.assertEqual(verdicts_d, want_d,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(verdicts_c, want_c,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(end_d, want_end_d,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(end_other, want_end_other,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(wrong_frames, want_frames,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(wrong_seeds, want_seeds,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
 
     def test_fewer_than_four_beacons_falls_back(self):
         # Only three beacons heard: no exclusion leaves three to
