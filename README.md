@@ -6413,3 +6413,156 @@ silent, since the long checks need revisits the loop never
 makes, and the longer track is the next item. The roadmap
 grows as new needs surface — the window restart is the
 latest addition.
+
+## The long history restarts with the window
+
+The v0.86.0 notes left the long history straddling a flip, and
+said it carries no verdict on a single loop, since the long
+checks need revisits the loop never makes. That was wrong in
+one detail: the long checks need revisits for the revisit route,
+but the fallback route reads the long trend, and on a single
+loop the step a flip writes into the long history is a trend —
+D reads `battery-sag` on 72 of 100 seeds in-sample (71 out of
+sample) through the fallback route, its residual falling about
+0.18 dB per reading over the 40-reading history. On a longer
+live track the misread is total. Two loops (80 steps), D going
+8 dB quiet at the start of the second loop (step 40): D reads
+`battery-sag` on 100 of 100 seeds in-sample (100 out of
+sample), its level drop -6.5 dB, late decline -5.0 dB, revisit
+delta -7.2 dB — every gate a real sag would clear. Three loops
+it reads `battery-sag` on 99 (96). And the control says the
+verdict is the flip's, not the beacon's: D quiet from the start
+of the walk, no flip at all, never reads `battery-sag` — it
+reads `moved` on 34 (44) seeds on two loops, `uncertain` on 37
+(34), `noisy` on 28 (21) — because its history is flat at -8
+dB, so no decline exists to read. The flip writes the step into
+the history: before it the reference includes D and drags its
+residual near zero, after it the reference excludes D and the
+residual reads the full -8 dB.
+
+What ships is the long-history restart, on the same decisive
+flip as the window restart: when the consensus exclusion
+changes hands after the tally has settled — the new pick
+beating every other exclusion by the same third — the monitor
+restarts its long history against the new reference, and the
+revisit history with it, so no long check ever straddles a
+real change of reference. `DriftMonitor.reset_long_history`
+clears the floor's long window and drops that floor's entries
+from the revisit history (a post-change reading matched
+against a pre-change one at the same spot compares two
+references, so the delta would carry the step too), scoped to
+the floor whose reference changed hands, for the same reason
+as the window restart. And the fallback and long-history sag
+routes now need a history actually longer than the window on
+a floor whose history was restarted — so a fresh restart,
+which leaves a short history behind, cannot borrow those
+routes for a step the exclusion writes into it afterwards —
+while a floor that was never restarted keeps the old gates:
+a short history there only means the beacon was heard few
+times, which is legitimate evidence, and guarding it would
+cost the fast sag under the distance window its whole call
+(45 of 100 seeds in-sample, whose window holds all 24 heard
+readings). Without the guard the restart repairs D and breaks
+C: a steady offset reads `battery-sag` on 17 of 100 seeds out
+of sample through the fallback route alone, its drop -4 to
+-8.6 dB across 13 to 18 post-flip readings, against 6 before
+the restart — a second non-decisive flip inside the short
+history writes another step, and the drop and the trend read
+it as a decline across a handful of readings.
+
+Measured behaviour (simulator, 2 dB RSSI noise, beacon D,
+seeds 1–100 in-sample and 101–200 out of sample — the same
+sweeps as v0.83.0/v0.84.0/v0.85.0/v0.86.0, extended to two and
+three loops):
+
+| scenario | before | after |
+|---|---|---|
+| two-loop, D quiet from step 40, D `battery-sag` | 100/100 | 50/40 |
+| two-loop, D quiet from step 40, D end alarm | 91/83 | 91/83 |
+| three-loop, D quiet from step 40, D `battery-sag` | 99/96 | 36/23 |
+| three-loop, D quiet from step 40, D end alarm | 94/82 | 94/82 |
+| single-loop, D quiet from step 20, D `battery-sag` | 72/71 | 37/32 |
+| single-loop, D quiet from step 20, D `uncertain` | 9/6 | 32/29 |
+| single-loop, D quiet from step 20, D `noisy` | 1/6 | 13/22 |
+| two-loop, D slow sag 0.3/hr, D `battery-sag` | 19/19 | 12/15 |
+| three-loop, D slow sag 0.3/hr, D `battery-sag` | 70/71 | 47/52 |
+| two-loop, D steady -8 dB offset, D `moved` | 34/44 | 22/36 |
+| three-loop, D steady -8 dB offset, D `moved` | 61/55 | 45/36 |
+| two-loop, D moved 7 m, D `moved` | 69/63 | 73/65 |
+| three-loop, D moved 7 m, D `moved` | 58/58 | 60/65 |
+| two-loop, D with 5 dB extra noise, D `noisy` | 97/98 | 98/98 |
+| three-loop, D with 5 dB extra noise, D `noisy` | 98/98 | 98/98 |
+| healthy walk, D `healthy` (two loops) | 81/68 | 81/66 |
+| healthy walk, D `healthy` (three loops) | 81/76 | 81/75 |
+
+The repair tracks the decisive-flip rate almost exactly: on
+two loops the flip is decisive on 53 seeds in-sample (63 out
+of sample) and the sag falls by 50 (60); on three loops 66
+(73) and 63 (73); on one loop 43 seeds in-sample and 35 (39). On the
+flipped seeds the post-flip history is flat, so D reads
+`uncertain` or `noisy` instead — and on three loops `moved`
+on 18 (22), the same verdict a flat -8 dB offset reads through
+the long moved route. The healthy beacons stay healthy
+throughout: C reads `healthy` on 100 (99) seeds on two loops
+and 98 (99) on three. The end alarms do not move anywhere —
+the alarm reads the window, which already restarted — and
+the wrong-beacon frames do not move either (64 on 10 seeds
+and 104 on 15 on one loop, 84 on 24 and 97 on 27 on two),
+because they happen before the flip settles. The fake-sag
+tallies fall across the board, not just on C: A 3/2 to 1/0,
+B 15/14 to 9/7, C 2/6 to 1/6, D 1/0 unchanged — the guard
+silences fallback-route fake sags on short histories
+generally, and the end alarms on those walks do not move.
+
+Three costs were measured and kept. A genuine slow sag whose
+reference flips mid-walk loses its pre-change decline
+evidence: on two loops it reads `battery-sag` on 12 (15)
+seeds against 19 (19) before, on three loops 47 (52) against
+70 (71) — the post-flip history still declines, but the
+revisit pairs it rests on are scarce until the walk re-walks
+the same spots after the change, and the early part of the
+decline is gone. The alarm does not move (the slow sag alarms
+on 0 (1) seeds on two loops and 21 (22) on three, as before),
+and fed true positions the sag still reads 84 (85) on two
+loops — the cost is the live track's, not the classifier's.
+A healthy walk reads `healthy` on 81 (66) seeds on two loops
+against 81 (68) before, the rest going to `moved` — a
+restart leaves a shorter history behind, and a shorter
+history's long moved route fires more often — while on three
+loops it stands at 81 (75) against 81 (76). And the repair
+is partial by design: on the seeds where the flip is not
+decisive no restart fires and the history still straddles, so
+D still reads `battery-sag` there — 50 (40) seeds on two
+loops, 36 (23) on three, 37 (32) on one.
+
+One alternative was measured and rejected alongside the
+shipped one: restarting the long history on any exclusion
+switch, not just a decisive flip. The exclusion churns on
+noise — on two loops it switches 94 times on 65 of 100
+healthy seeds (against 14 decisive flips), 139 times on 96
+of 100 mid-walk-quiet seeds (against 55 decisive), and 123
+times on 90 of 100 slow-sag seeds (against 39) — so a
+restart on any switch would throw the history away over and
+over on walks where nothing changed hands, and the genuine
+sag would pay for it on every noise flip. The decisive gate
+is the one the tracker already uses to decide the reference
+changed hands, and it is the one the restart uses.
+
+Two honest limits stand. A steady +8 dB offset still reads
+`moved` on 76/71 seeds: no measured statistic separates it
+from a move toward the ward on a single loop, and the
+`moved` verdict's fix — a re-survey — recalibrates the
+beacon either way. And the non-decisive flip is now the
+open thread: the exclusion still changes hands without the
+decisive margin on about half the mid-walk seeds, the
+history still straddles there, and no measured statistic
+separates a genuine flip from a noise flip — the recent
+five-step score ratio the v0.86.0 notes measured sits at
+medians near 0.50 on both — so the gate that decides a real
+change of reference is the one the repair cannot pass. The
+single-loop slow sag stays the weakest cell too, barely
+detected at 1/100 in-sample and 3/100 out-of-sample, a
+measured limit of this evidence, pending longer walks. The
+next item is the non-decisive flip. The roadmap grows as new
+needs surface — the long-history restart is the latest
+addition.

@@ -278,10 +278,26 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # on 1), and C on 97 and 96 (was 93 and 94), because a
         # decisive flip to the offset beacon restarts the window
         # the wrong pick had been feeding.
+        #
+        # The long-history restart (v0.87.0) does move the sag
+        # tallies, and the longer-history guard with it: the
+        # fallback and long-history sag routes now need a history
+        # longer than the window, so a fresh restart leaves them
+        # silent until the post-change history grows past it —
+        # which also silences fallback-route fake sags that read
+        # a step the exclusion writes into a short history. The
+        # tallies fall across the board (A 3/2 to 1/0, B 15/14
+        # to 9/7, C 2/6 to 1/6, D 1/0 unchanged) — the restart
+        # itself would have pushed C's fake sag up (2 to 8
+        # in-sample, 6 to 17 out of sample, its drop -4 to
+        # -8.6 dB across 13 to 18 readings) and the guard is
+        # what holds it down. The end alarms do not move: the
+        # alarm reads the mean, which neither the restart nor
+        # the guard touches.
         expected = {
-            "A": ({"A": 97}, {"A": 98}, 3, 2),
-            "B": ({"B": 100}, {"B": 100}, 15, 14),
-            "C": ({"C": 97}, {"C": 96}, 2, 6),
+            "A": ({"A": 97}, {"A": 98}, 1, 0),
+            "B": ({"B": 100}, {"B": 100}, 9, 7),
+            "C": ({"C": 97}, {"C": 96}, 1, 6),
             "D": ({"D": 87}, {"D": 88}, 1, 0),
         }
         for target, (end_in, end_out, sag_in, sag_out) in (
@@ -335,9 +351,14 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # (12); the 1.4 m move reads moved on 38 (39) against
         # 45 (43), the rest going to noisy and uncertain on a
         # shorter window; and the 7 m move reads moved on 78
-        # (72) against 80 (75). The end alarms are pinned by the
-        # tests above and do not move: the alarm reads the mean,
-        # which the detrended spread never touches.
+        # (72) against 80 (75). The long-history restart (v0.87.0)
+        # moves one cell: the 1.4 m move out of sample reads
+        # moved on 41 against 39, healthy on 13 against 15 — a
+        # restart leaves a shorter history behind, and a shorter
+        # history's long moved route fires more often — and
+        # nothing else moves anywhere in this test. The end alarms
+        # are pinned by the tests above and do not move: the alarm
+        # reads the mean, which the detrended spread never touches.
         moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
         moved[3] = Beacon("D", 5.0, 7.0)
         moved_small = [Beacon(b.id, b.x, b.y) for b in BEACONS]
@@ -383,7 +404,7 @@ class LiveTrackerDriftTest(unittest.TestCase):
             ("moved 1.4m", {"beacons": moved_small},
              {"healthy": 20, "moved": 38, "noisy": 23,
               "uncertain": 19},
-             {"healthy": 15, "moved": 39, "noisy": 24,
+             {"healthy": 13, "moved": 41, "noisy": 24,
               "uncertain": 22}),
         )
         for name, kwargs, want_in, want_out in scenarios:
@@ -459,13 +480,32 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # in-sample, 57 of 104 out of sample), while the
         # exclusion is still turning over, and no restart can
         # reach those.
+        #
+        # The long-history restart (v0.87.0) repairs D's sag
+        # where the window restart could not: the long history
+        # straddled the flip too, and its level drop (-6.5 dB),
+        # late decline (-5.0 dB) and revisit delta (-7.2 dB)
+        # read the step as a decline. On the 43 seeds where the
+        # flip is decisive the long history restarts with the
+        # window, the post-flip history is flat, and D reads
+        # uncertain or noisy instead — battery-sag 72 to 37
+        # in-sample (71 to 32 out of sample). The rest of the
+        # tallies stand exactly: C's moved stays 23 (22) because
+        # it lives on the seeds where the flip is not decisive
+        # and no restart fires at all, the end alarms are the
+        # window's and do not move, and the wrong-beacon frames
+        # happen before the flip settles. The longer-history
+        # guard (the fallback and long-history sag routes need
+        # a history longer than the window) costs nothing here:
+        # on the seeds without a flip the history is the whole
+        # 40-reading walk.
         expected = (
-            ({"battery-sag": 72, "healthy": 18, "uncertain": 9,
-              "noisy": 1},
+            ({"battery-sag": 37, "healthy": 18, "uncertain": 32,
+              "noisy": 13},
              {"healthy": 70, "moved": 23, "uncertain": 5, "noisy": 2},
              65, 3, 64, 10),
-            ({"battery-sag": 71, "healthy": 17, "uncertain": 6,
-              "noisy": 6},
+            ({"battery-sag": 32, "healthy": 17, "uncertain": 29,
+              "noisy": 22},
              {"healthy": 73, "moved": 22, "uncertain": 4, "noisy": 1},
              64, 9, 104, 15),
         )
@@ -480,6 +520,94 @@ class LiveTrackerDriftTest(unittest.TestCase):
             for seed in seeds:
                 steps = _walk(seed)
                 for step in steps[20:]:
+                    step["rssi"]["D"] -= 8.0
+                tracker, positions = _run(steps)
+                seed_wrong = 0
+                for position in positions:
+                    if position is None:
+                        continue
+                    for alarm in position.drift_alarms:
+                        if alarm.id != "D":
+                            seed_wrong += 1
+                wrong_frames += seed_wrong
+                if seed_wrong:
+                    wrong_seeds += 1
+                for c in tracker.drift_classifications():
+                    if c.id == "D":
+                        verdicts_d[c.verdict] = verdicts_d.get(
+                            c.verdict, 0) + 1
+                    elif c.id == "C":
+                        verdicts_c[c.verdict] = verdicts_c.get(
+                            c.verdict, 0) + 1
+                for alarm in tracker.drift_alarms:
+                    if alarm.id == "D":
+                        end_d += 1
+                    else:
+                        end_other += 1
+            (want_d, want_c, want_end_d, want_end_other,
+             want_frames, want_seeds) = want
+            self.assertEqual(verdicts_d, want_d,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(verdicts_c, want_c,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(end_d, want_end_d,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(end_other, want_end_other,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(wrong_frames, want_frames,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual(wrong_seeds, want_seeds,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+
+    def test_two_loop_mid_walk_quiet_verdicts_pin_long_history_restart(
+            self):
+        # The same mid-walk failure on a longer live track: two
+        # loops (80 steps), D going 8 dB quiet at the start of
+        # the second loop (step 40). Before the long-history
+        # restart (v0.87.0) the long history straddled the flip
+        # and read the step as a decline on every seed — D read
+        # battery-sag on 100 of 100 seeds in-sample (100 out of
+        # sample), its level drop -6.5 dB, late decline -5.0 dB,
+        # revisit delta -7.2 dB — while D quiet from the start
+        # of the walk never reads battery-sag at all, so the
+        # verdict was the flip's, not the beacon's. Restarting
+        # the long history with the window on a decisive flip
+        # repairs it on the flipped seeds: the post-flip history
+        # is flat, so D reads uncertain or noisy instead —
+        # battery-sag 100 to 50 in-sample (100 to 40 out of
+        # sample), tracking the decisive-flip rate (53 and 63
+        # seeds). The rest stands: the healthy beacons stay
+        # healthy (C 100 and 99), the end alarm stays on D
+        # (91 and 83, the alarm reads the window, which already
+        # restarted), and the wrong-beacon frames are unchanged
+        # (84 on 24 seeds, 97 on 27) — they happen before the
+        # flip settles. The repair is partial by design: on the
+        # seeds where the flip is not decisive no restart fires
+        # and the history still straddles, so D still reads
+        # battery-sag there.
+        expected = (
+            ({"battery-sag": 50, "uncertain": 31, "noisy": 18,
+              "healthy": 1},
+             {"healthy": 100},
+             91, 0, 84, 24),
+            ({"uncertain": 46, "battery-sag": 40, "noisy": 12,
+              "healthy": 2},
+             {"healthy": 99, "uncertain": 1},
+             83, 0, 97, 27),
+        )
+        for seeds, want in ((range(1, 101), expected[0]),
+                            (range(101, 201), expected[1])):
+            verdicts_d: dict[str, int] = {}
+            verdicts_c: dict[str, int] = {}
+            end_d = 0
+            end_other = 0
+            wrong_frames = 0
+            wrong_seeds = 0
+            for seed in seeds:
+                path = rectangular_walk(20.0, 12.0, 10) * 2
+                steps = simulate_walk(path, BEACONS, noise_db=2.0,
+                                      seed=seed)
+                for step in steps[40:]:
                     step["rssi"]["D"] -= 8.0
                 tracker, positions = _run(steps)
                 seed_wrong = 0
@@ -593,6 +721,41 @@ class LiveTrackerDriftTest(unittest.TestCase):
         monitor.reset()
         self.assertIsNone(monitor.status("A"))
         self.assertEqual(monitor.alarms(), [])
+
+    def test_long_history_restart_is_scoped_to_one_floor(self):
+        # The long-history restart clears the long history and
+        # the revisit history on the floor whose reference
+        # changed hands, and nothing else: the other floor's
+        # long history survives, and the rolling windows on
+        # both floors are untouched (reset_windows owns those).
+        beacons = [Beacon("A", 0, 0, floor=0), Beacon("B", 20, 0, floor=0),
+                   Beacon("C", 20, 12, floor=0),
+                   Beacon("D", 0, 12, floor=0),
+                   Beacon("E", 0, 0, floor=1), Beacon("F", 20, 0, floor=1),
+                   Beacon("G", 20, 12, floor=1),
+                   Beacon("H", 0, 12, floor=1)]
+        steps = simulate_multifloor_walk(
+            two_floor_walk(20, 12, 10), beacons, noise_db=2.0, seed=7)
+        monitor = DriftMonitor(beacons)
+        for step in steps:
+            monitor.feed(step)
+        self.assertGreater(
+            monitor.classify("A").long_history_readings, 0)
+        self.assertGreater(
+            monitor.classify("E").long_history_readings, 0)
+        monitor.reset_long_history(0)
+        self.assertEqual(
+            monitor.classify("A").long_history_readings, 0)
+        self.assertEqual(monitor.classify("A").samples, 20)
+        self.assertGreater(
+            monitor.classify("E").long_history_readings, 0)
+        self.assertEqual(monitor.classify("E").samples, 20)
+        # A fresh reading on floor 0 after the restart rebuilds
+        # the long history from the change, not from the walk.
+        monitor.observe((2.0, 2.0, 0), {"A": -60.0, "B": -70.0,
+                                        "C": -68.0, "D": -62.0})
+        self.assertEqual(
+            monitor.classify("A").long_history_readings, 1)
 
     def test_null_line_still_carries_drift_alarms(self):
         # A reading too thin to locate has no position, but the

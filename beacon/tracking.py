@@ -440,10 +440,13 @@ class LiveTracker:
     monitor. The reference can still change hands later — a
     beacon going bad mid-walk — and when the new pick beats
     every other exclusion by the same third the monitor's
-    rolling window restarts against the new reference, so no
-    window ever straddles a real change of reference: a window
-    straddling it mixes two references and its spread carries
-    the step, which reads a healthy beacon as moved. A flip
+    rolling window and its long history restart against the
+    new reference, so no window and no long check ever
+    straddles a real change of reference: a window straddling
+    it mixes two references and its spread carries the step,
+    which reads a healthy beacon as moved, and a long history
+    straddling it reads the step as a decline, which names a
+    beacon that went quiet in one step a battery sag. A flip
     between near-equal fits is noise, not a change of reference,
     and the window is left alone — restarting it against a pick
     that is itself a noise draw throws the window away for
@@ -533,15 +536,15 @@ class LiveTracker:
         # share of steps. Once set it stays set for the track:
         # the reference may still change hands later (a beacon
         # going bad mid-walk), and when it does the monitor's
-        # rolling window restarts against the new reference —
-        # see _drift_alarms_at — so no window ever straddles
-        # the change.
-        # one reference even after the change.
+        # rolling window and its long history restart against
+        # the new reference — see _drift_alarms_at — so no
+        # window and no long check ever straddles the change.
         self._drift_settled = False
         # Whether the consensus exclusion changed hands since
         # the monitor was last fed — set in _drift_reference,
         # consumed in _drift_alarms_at, where the rolling
-        # window restarts against the new reference.
+        # window and the long history restart against the new
+        # reference.
         self._drift_reference_changed = False
 
     @property
@@ -823,9 +826,9 @@ class LiveTracker:
         None return is the signal to hold, not to drop. When the
         exclusion changes hands after the tally has settled, this
         method records the change in ``_drift_reference_changed``
-        and the caller restarts the monitor's rolling window
-        against the new reference, so no window ever straddles
-        the change.
+        and the caller restarts the monitor's rolling window and
+        its long history against the new reference, so no window
+        and no long check ever straddles the change.
         When fewer than four beacons were heard on this floor no
         exclusion leaves three to fit from, so the live position
         is the reference — the old behaviour — and when a fit
@@ -873,9 +876,9 @@ class LiveTracker:
                 * means[self._drift_exclusion]):
             self._drift_exclusion = best
             # The reference changed hands after the monitor was
-            # already being fed: the rolling window straddles
-            # the change, mixing two references, so
-            # _drift_alarms_at restarts it against the new
+            # already being fed: the rolling window and the long
+            # history straddle the change, mixing two references,
+            # so _drift_alarms_at restarts both against the new
             # one — but only when the new pick beats every
             # other exclusion by the same margin, not just the
             # incumbent (see the decisive test below). A flip
@@ -955,17 +958,22 @@ class LiveTracker:
         The reference can still change hands after the tally has
         settled — a beacon going bad mid-walk — and when the new
         pick beats every other exclusion by the same third the
-        monitor's rolling window restarts against the new
-        reference, so no window ever straddles a real change of
-        reference: a window straddling it mixes two references
-        and its spread carries the step, which reads a healthy
-        beacon as moved. The restart throws the window away, not
-        the history — the long history and the revisit history
-        are kept, so the decline a sag rests on survives the
-        change. A flip between near-equal fits is noise, and the
-        window is left alone: restarting it against a pick that
-        is itself a noise draw throws the window away for
-        nothing.
+        monitor's rolling window and its long history restart
+        against the new reference, so no window and no long
+        check ever straddles a real change of reference: a
+        window straddling it mixes two references and its
+        spread carries the step, which reads a healthy beacon
+        as moved, and a long history straddling it reads the
+        step as a decline, which names a beacon that went
+        quiet in one step a battery sag. The restart throws
+        the window and the history away — and with them, a
+        genuine decline's pre-change readings: a real sag
+        spanning the change loses the evidence from before it,
+        and the long checks go silent until the post-change
+        history grows long enough to speak again. A flip between near-equal
+        fits is noise, and the window is left alone: restarting
+        it against a pick that is itself a noise draw throws
+        the window away for nothing.
         """
         if self._drift_monitor is None:
             return ()
@@ -992,16 +1000,21 @@ class LiveTracker:
             # the change, mixing two references, so restart it
             # against the new reference — the window rebuilds
             # from the change instead of carrying the step,
-            # which reads a healthy beacon as moved. Only this
-            # floor's windows restart: another floor's windows
-            # were fed against that floor's own reference, and
-            # clearing them would unmonitor a floor the walk
-            # has already left. The long history and the revisit
-            # history are kept: the decline a sag rests on spans
-            # the whole walk, and the long checks need it — a
-            # window that straddles the change is the misread,
-            # not the history.
+            # which reads a healthy beacon as moved — and
+            # restart the long history with it, so the level
+            # drop, the late decline and the revisit delta do
+            # not read the step as a decline and name a beacon
+            # that went quiet in one step a battery sag. Only
+            # this floor's windows and history restart: another
+            # floor's windows were fed against that floor's own
+            # reference, and clearing them would unmonitor a
+            # floor the walk has already left. The cost is the
+            # pre-change evidence: a genuine decline spanning
+            # the change loses its earlier readings, and the
+            # long checks go silent until the post-change
+            # history grows long enough to speak again.
             self._drift_monitor.reset_windows(position.floor)
+            self._drift_monitor.reset_long_history(position.floor)
             self._drift_reference_changed = False
         if self._drift_pending:
             # The tally has settled: feed the held steps first,

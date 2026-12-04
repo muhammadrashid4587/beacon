@@ -735,6 +735,8 @@ def _stdev(values: list[float]) -> float:
 
 def _slope(xs: list[float], ys: list[float]) -> float:
     """Least-squares slope of ``ys`` on ``xs`` (0.0 if degenerate)."""
+    if len(xs) < 2:
+        return 0.0
     mx, my = _mean(xs), _mean(ys)
     den = sum((x - mx) ** 2 for x in xs)
     if den == 0:
@@ -1473,6 +1475,19 @@ class DriftMonitor:
             b.id: {} for b in beacons}
         self._history: dict[str, deque[tuple[int, float, float, int, float]]] = {
             b.id: deque(maxlen=history) for b in beacons}
+        # Floors whose long history was restarted against a new
+        # consensus reference — see reset_long_history. While a
+        # restarted floor's long history holds no more readings
+        # than the short window, the fallback and long-history
+        # sag routes stay silent (see classify): a fresh restart
+        # leaves a short history behind, and a step the
+        # exclusion writes into it afterwards reads as a decline
+        # across a handful of readings. A floor that was never
+        # restarted is not guarded — a short history there means
+        # the beacon was heard few times, which is legitimate
+        # evidence, not a fresh restart. Cleared by reset(),
+        # and a fresh monitor starts with none.
+        self._long_history_restarted: set[int] = set()
         self._seq = 0
 
     def _window_floor(self, beacon_id: str, floor: int | None) -> int:
@@ -1591,35 +1606,88 @@ class DriftMonitor:
                 observations.clear()
         for history in self._history.values():
             history.clear()
+        self._long_history_restarted.clear()
         self._seq = 0
 
 
     def reset_windows(self, floor: int) -> None:
         """Forget the rolling windows on one floor only — the
         readings the alarm and the classification's short window
-        rest on — and keep the long history and the revisit
-        history.
+        rest on.
 
         A live track's consensus reference can change hands
         mid-walk, and a rolling window that straddles the change
         mixes two references: its spread carries the step, which
         reads a healthy beacon as moved. Restarting the window
-        against the new reference removes the step, while the
-        long history keeps the decline a sag rests on — the
-        long checks need the whole walk, and a window that
-        straddles the change is the misread, not the history.
-        The restart touches only the floor whose reference
-        changed hands: another floor's windows were fed against
-        that floor's own reference, and clearing them would
-        unmonitor a floor the walk has already left. The long
-        history still straddles the change; on a single loop it
-        carries no verdict, since the long checks need revisits
-        the loop never makes.
+        against the new reference removes the step. The restart
+        touches only the floor whose reference changed hands:
+        another floor's windows were fed against that floor's own
+        reference, and clearing them would unmonitor a floor the
+        walk has already left. The long history is restarted
+        alongside the window — see reset_long_history — so no
+        history straddles the change either.
         """
         for windows in self._observations.values():
             observations = windows.get(floor)
             if observations is not None:
                 observations.clear()
+
+    def reset_long_history(self, floor: int) -> None:
+        """Forget the long history on one floor only — the readings
+        the level drop, the late decline, the spread gates and the
+        fallback trend read — and the revisit history on that
+        floor, which the revisit delta matches against.
+
+        A live track's consensus reference can change hands
+        mid-walk, and a long history that straddles the change
+        mixes two references: the step between them reads as a
+        decline across the whole history, so a beacon that went
+        quiet in one step reads as a battery sag — its level
+        falls about 6.5 dB from the first quarter to the last,
+        its late interval falls about 5 dB, and its revisit
+        delta reads about -7 dB, every gate a real sag would
+        clear. Restarting the long history against the new
+        reference removes the step: the checks read the
+        post-change history alone, which is flat for a step
+        change, so the beacon reads as off calibration instead
+        of draining. The revisit history goes with it: a
+        post-change reading matched against a pre-change one
+        at the same spot compares two references, so the
+        delta would carry the step too.
+
+        The restart touches only the floor whose reference
+        changed hands, for the same reason as the window
+        restart: another floor's history was fed against that
+        floor's own reference. The cost is the pre-change
+        evidence: a genuine decline that spans the change
+        loses the readings from before it, and the long checks
+        go silent until the post-change history grows long
+        enough to speak again — a slow sag whose reference
+        flips mid-walk is harder to call, and a walk that
+        ends soon after the change carries no long verdict
+        at all. A flip between near-equal fits is noise, not
+        a change of reference, so this restart fires on the
+        same decisive flip as the window restart, and a
+        history that never flips is never touched. The floor
+        is marked restarted, so the fallback and long-history
+        sag routes know the history is fresh: while it holds
+        no more readings than the short window they stay
+        silent (see classify), since a step the exclusion
+        writes into a short fresh history reads as a decline.
+        """
+        for windows in self._long_observations.values():
+            observations = windows.get(floor)
+            if observations is not None:
+                observations.clear()
+        for beacon_id in self._history:
+            history = self._history[beacon_id]
+            kept = deque((entry for entry in history
+                          if entry[3] != floor),
+                         maxlen=history.maxlen)
+            history.clear()
+            history.extend(kept)
+        self._long_history_restarted.add(floor)
+
     def fresh(self) -> "DriftMonitor":
         """An empty monitor with the same tuning as this one — the
         same window, threshold, minimum samples, noise level and
@@ -2051,6 +2119,31 @@ class DriftMonitor:
         # the cliff out (its long mean sits near zero), so the
         # cost of the gate is the verdict's route, not the
         # verdict itself.
+        #
+        # Whether the long history is actually longer than the
+        # short window, or was never restarted against a new
+        # reference: the fallback and long-history sag routes
+        # below read the longer history alone, so they need
+        # there to be one. On a floor whose history was
+        # restarted, a fresh restart leaves a short history
+        # behind, and a step the exclusion writes into it
+        # afterwards reads as a decline across a handful of
+        # readings — a steady offset reads battery-sag on 17
+        # of 100 seeds out of sample through the fallback route
+        # alone, its drop -4 to -8.6 dB across 13 to 18
+        # readings, against 6 before the restart — so while
+        # the restarted history holds no more readings than
+        # the window, those routes stay silent, until it grows
+        # past the window again. On a floor that was never
+        # restarted the guard does not apply: a short history
+        # there means the beacon was heard few times — a fast
+        # sag heard 24 times under the distance window, whose
+        # window holds all 24 — which is legitimate evidence,
+        # not a fresh restart, and guarding it would cost the
+        # very detections the routes exist for.
+        long_window_longer_than_window = (
+            floor not in self._long_history_restarted
+            or len(long_window) > self._window)
         if mean < SAG_MEAN_MAX_DB:
             if pairs >= 5:
                 if (delta is not None and delta_se is not None
@@ -2082,7 +2175,12 @@ class DriftMonitor:
                         f"{late_decline:.2f} dB in the late interval "
                         f"— the beacon reads weaker at the same place "
                         "over time, and keeps falling")
-            elif ((long_slope <= SAG_SLOPE_MAX_DB_PER_STEP
+            # The fallback reads the longer history alone — see
+            # long_window_longer_than_window above — so on a
+            # restarted floor it stays silent while the fresh
+            # history holds no more readings than the window.
+            elif (long_window_longer_than_window
+                    and (long_slope <= SAG_SLOPE_MAX_DB_PER_STEP
                     or long_half_delta <= SAG_HALF_DELTA_MAX_DB)
                     and drop is not None and drop_se is not None
                     and drop < SAG_DROP_MAX_DB
@@ -2163,7 +2261,14 @@ class DriftMonitor:
         # negative (seed 92 at -0.05 dB) all fire through the
         # short route, so guarding it would cost real detections
         # to repair nothing this route does not already catch.
-        if len(long_window) >= self._min_samples:
+        # This route needs a longer history too — see
+        # long_window_longer_than_window above — so a fresh
+        # restart, which leaves a short history behind, cannot
+        # borrow this route for a step the exclusion writes
+        # into it afterwards; a floor that was never restarted
+        # keeps the old gate, a history of at least min_samples.
+        if (len(long_window) >= self._min_samples
+                and long_window_longer_than_window):
             if (long_pairs >= 5
                     and long_delta is not None
                     and long_delta_se is not None
