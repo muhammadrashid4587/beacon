@@ -5812,3 +5812,81 @@ passes, not a sharper threshold. A repeated walk already
 reads the move on 100/100 on two loops and three. The
 roadmap grows as new needs surface — the short-window
 spread gate, measured, is the latest addition.
+
+## A second pass of the dense walk
+
+The v0.81.0 notes left the fix as more passes, not a sharper
+threshold: on a dense single loop the five revisit pairs
+share one earlier reading, so a longer history adds no new
+pairs. v0.82.0 takes the measurement, and a second pass of
+the dense walk is the fix the notes predicted. Walk the
+quadrupled loop twice — 320 steps, the same 40-steps-per-side
+loop retraced — and the 7 m move reads `moved` on 100 of 100
+seeds in-sample and 100 out of sample, up from 85 and 82,
+every verdict through the long route. The second pass
+supplies what the single pass could not: the revisit test
+now rests on 20 pairs instead of 5, and the delta sits near
+zero because the move's residual pattern is the same at the
+same spot on both passes — seed 1: -0.04 dB, seed 7:
+-0.38 dB, seed 11: +1.17 dB — so the stability gate passes
+on every seed. The window is unchanged, still 20 readings
+over 3.8 m and still silent, and the long route carries every
+verdict, as it did on the single pass. No code changes: the
+classifier is the same, the walk is longer.
+
+The rest of the table moves only where the second pass
+changes the evidence. The sags are identical to the single
+pass — slow sag `battery-sag` on 99/98, fast sag on 49/62 —
+because a draining beacon is already dark before the second
+pass starts: the slow sag goes quiet around step 95, the
+fast sag around step 24, so the second pass contributes no
+new readings for D and the verdict rests on the same
+first-pass readings. A second pass cannot rescue a beacon
+that is already gone. The steady +6 and -6 dB offsets stay
+`uncertain` on 100/100, and the healthy walk stays `healthy`
+on 100/100.
+
+The 1.4 m move stays at the detection floor: 13 in-sample
+and 5 out of sample, against 13 and 10 on one pass. The
+seeds that flip read `healthy` — their mean residual is
+1.0–1.3 dB, inside the 1.5 dB mean gate — or `uncertain`.
+A second pass gives the revisit test more pairs, but the
+1.4 m move's residual pattern is barely above the noise,
+and more pairs cannot make a pattern that is not there any
+bigger.
+
+The noisy beacon pays for the extra pairs: it reads `noisy`
+on 91/91, against 89/97 on the single pass, and 3 seeds out
+of sample read `moved` (seeds 165, 187, 196, all through
+the short route). With 20 pairs the revisit delta is
+estimated tightly enough that a noise fluke can sit inside
+the stability gate — deltas -1.58, -1.18 and -0.22 dB, with
+short-window means fluked past 1.5 dB — where on five
+shared pairs the delta's own noise kept it out. The cost
+lands on the dense walk only: the classifier is unchanged,
+so one, two and three loops read exactly as before. The
+trade is the measurement, not a retune: the second pass
+rescues 15 and 18 missed 7 m moves and costs 3 noisy
+beacons misread as moved out of sample, plus 5 small moves
+missed there. On the realistic shape — two loops of the
+default walk, not a quadrupled one — the move already reads
+100/100, so there is nothing there for a second pass to
+rescue.
+
+Measured behaviour (v0.82.0): 2 dB RSSI noise, beacon D,
+quadrupled loop walked twice, seeds 1–100 in-sample and
+101–200 out of sample —
+
+| scenario | twice-walked dense | single dense pass |
+|---|---|---|
+| D moved 7 m, to (5, 7) | `moved` 100/100, all long route, 20 revisit pairs | `moved` 85/82 |
+| D moved 1.4 m, to (1, 11) | `moved` 13/5 | `moved` 13/10 |
+| healthy | `healthy` 100/100 | `healthy` 100/100 |
+| D steady +6 dB offset | `uncertain` 100/100 | `uncertain` 100/100 |
+| D steady -6 dB offset | `uncertain` 100/100 | `uncertain` 100/100 |
+| D slow sag, 0.3/hr | `battery-sag` 99/98 | `battery-sag` 99/98 |
+| D fast sag, 1.2/hr | `battery-sag` 49/62 | `battery-sag` 49/62 |
+| D with 5 dB extra noise | `noisy` 91/91 | `noisy` 89/97 |
+
+The roadmap grows as new needs surface — the second pass
+of the dense walk is the latest addition.

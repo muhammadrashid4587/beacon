@@ -3372,6 +3372,131 @@ class TestDriftClassification(unittest.TestCase):
                 self.assertEqual((long_n, short_n), (0, want_moved),
                                  (sps, seeds))
 
+    def test_second_pass_of_the_dense_walk(self):
+        # A second pass of the dense walk, measured (v0.82.0):
+        # the v0.81.0 notes left the fix as more passes, not a
+        # sharper threshold — on a dense single loop the five
+        # revisit pairs share one earlier reading, so a longer
+        # history adds no new pairs. Walk the quadrupled loop
+        # twice (320 steps, the same 40-steps-per-side loop
+        # retraced) and the 7 m move reads moved on 100 of 100
+        # seeds on both samples, up from 85 and 82, every
+        # verdict through the long route — the second pass
+        # supplies what the single pass could not, 20 revisit
+        # pairs instead of 5, and the delta sits near zero
+        # because the move's residual pattern is the same at
+        # the same spot on both passes. The window is
+        # unchanged (still 20 readings over 3.8 m, still
+        # silent) and the long route carries every verdict,
+        # as on the single pass. The rest of the table moves
+        # only where the second pass changes the evidence:
+        # the sags are identical to the single pass (a
+        # draining beacon is already dark before the second
+        # pass starts, so it contributes no new readings);
+        # the steady offsets stay uncertain and the healthy
+        # walk stays healthy; the 1.4 m move stays at the
+        # detection floor (13 in-sample, 5 out of sample,
+        # against 13 and 10 on one pass); and the noisy
+        # beacon pays for the extra pairs, reading moved on
+        # 3 seeds out of sample through the short route, where
+        # 20 pairs estimate its revisit delta tightly enough
+        # for a noise fluke to sit inside the stability gate.
+        # A future change that shifts these counts must update
+        # this test and the README deliberately, not silently.
+        moved = [Beacon(b.id, b.x, b.y) for b in BEACONS]
+        moved[3] = Beacon("D", 5.0, 7.0)
+        moved_small = [Beacon(b.id, b.x, b.y) for b in BEACONS]
+        moved_small[3] = Beacon("D", 1.0, 11.0)
+        loop = rectangular_walk(20.0, 12.0, 40)
+        path = loop + loop
+
+        def walk(seed, beacons=None, offset_db=0.0,
+                 batteries=None, extra_noise=0.0):
+            steps = simulate_walk(path, beacons or BEACONS,
+                                  noise_db=2.0, seed=seed,
+                                  batteries=batteries,
+                                  step_seconds=120.0)
+            if offset_db:
+                for step in steps:
+                    step["rssi"]["D"] += offset_db
+            if extra_noise:
+                rng = random.Random(seed + 1000)
+                for step in steps:
+                    step["rssi"]["D"] += rng.gauss(0.0, extra_noise)
+            monitor = DriftMonitor(BEACONS)
+            for step in steps:
+                monitor.feed(step)
+            return monitor.classify("D")
+
+        def tally(build, seeds):
+            counts = {}
+            for seed in seeds:
+                verdict = build(seed).verdict
+                counts[verdict] = counts.get(verdict, 0) + 1
+            return counts
+
+        def route(result):
+            if result.verdict != "moved":
+                return None
+            return ("long" if result.reason.startswith("over the longer")
+                    else "short")
+
+        # The headline: the 7 m move, 100/100 on both samples,
+        # every verdict through the long route, on 20 pairs.
+        for seeds in (range(1, 101), range(101, 201)):
+            long_n = short_n = 0
+            for seed in seeds:
+                result = walk(seed, beacons=moved)
+                if route(result) == "long":
+                    long_n += 1
+                elif route(result) == "short":
+                    short_n += 1
+                self.assertEqual(result.revisit_pairs, 20, seed)
+                self.assertEqual(result.long_history_readings,
+                                 320, seed)
+            self.assertEqual((long_n, short_n), (100, 0), seeds)
+        # The rest of the table, pinned per scenario.
+        scenarios = (
+            ("healthy", {}, {"healthy": 100}),
+            ("offset +6", {"offset_db": 6.0}, {"uncertain": 100}),
+            ("offset -6", {"offset_db": -6.0}, {"uncertain": 100}),
+            ("slow sag", {"batteries": {"D": BatteryModel(
+                drain_rate_per_hour=0.3)}},
+             {"battery-sag": 99, "noisy": 1}),
+            ("fast sag", {"batteries": {"D": BatteryModel(
+                drain_rate_per_hour=1.2)}},
+             {"battery-sag": 49, "healthy": 30, "noisy": 20,
+              "uncertain": 1}),
+            ("moved 1.4m", {"beacons": moved_small},
+             {"uncertain": 32, "healthy": 55, "moved": 13}),
+            ("noisy", {"extra_noise": 5.0},
+             {"noisy": 91, "battery-sag": 2, "healthy": 7}),
+        )
+        out_of_sample = (
+            ("healthy", {}, {"healthy": 100}),
+            ("offset +6", {"offset_db": 6.0}, {"uncertain": 100}),
+            ("offset -6", {"offset_db": -6.0}, {"uncertain": 100}),
+            ("slow sag", {"batteries": {"D": BatteryModel(
+                drain_rate_per_hour=0.3)}},
+             {"battery-sag": 98, "noisy": 1, "uncertain": 1}),
+            ("fast sag", {"batteries": {"D": BatteryModel(
+                drain_rate_per_hour=1.2)}},
+             {"battery-sag": 62, "healthy": 21, "uncertain": 5,
+              "noisy": 12}),
+            ("moved 1.4m", {"beacons": moved_small},
+             {"uncertain": 39, "healthy": 56, "moved": 5}),
+            ("noisy", {"extra_noise": 5.0},
+             {"noisy": 91, "healthy": 6, "moved": 3}),
+        )
+        for name, kwargs, want in scenarios:
+            self.assertEqual(tally(
+                lambda s, kwargs=kwargs: walk(s, **kwargs),
+                range(1, 101)), want, name)
+        for name, kwargs, want in out_of_sample:
+            self.assertEqual(tally(
+                lambda s, kwargs=kwargs: walk(s, **kwargs),
+                range(101, 201)), want, name)
+
     def test_long_walk_fallback_legs_pin_detection_and_bottleneck(self):
         # The longer walks, measured gate by gate (v0.78.0),
         # the same legs the v0.75.0 test pins on one loop: on a
