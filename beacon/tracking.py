@@ -133,6 +133,28 @@ DRIFT_CONSENSUS_WINDOW = 20
 # references and inflating every beacon's residual spread.
 DRIFT_CONSENSUS_SWITCH_MARGIN = 0.67
 
+# How many scored steps the drift reference's exclusion tally
+# needs before the monitor is fed: three quarters of the 20-step
+# tally. The first pick is made on one step's scores, and on a
+# beacon 8 dB too quiet it names the right beacon on only about
+# a fifth of seeds then (22 in-sample, 24 out of sample) — the
+# pick settles on the quiet beacon by step 9 or 10 on every seed
+# for D, but A is the slowest to settle: 79% at step 9, 86% at
+# step 10, 100% only at step 15 (C settles by step 3, B
+# plateaus at 93% and never reaches 100%). Fifteen scored steps
+# is the settle point the slowest beacon's pick curve gives, so
+# the monitor's first fed reading is already against the settled
+# reference on every beacon. The steps before the tally settles
+# are not dropped: they are held back and fed once it settles,
+# against the settled reference, so the monitor's history is the
+# whole walk against one reference — dropping the held steps
+# instead moves the level-drop gate to a shorter history and the
+# steady offset reads battery-sag on 27 of 100 C seeds, against
+# 2 when the whole walk is fed. A walk shorter than this never feeds its
+# monitor: too short a walk to settle a reference is too short
+# to alarm on.
+DRIFT_CONSENSUS_SETTLE_STEPS = DRIFT_CONSENSUS_WINDOW * 3 // 4
+
 
 @dataclass(frozen=True)
 class ExcludedBeacon:
@@ -406,12 +428,21 @@ class LiveTracker:
     20-step tally of the scores and only changes when a
     challenger fits a third better, so the reference does not
     flip-flop between beacons on a healthy walk. The monitor is
-    still a consistency check on the live track, and the reliable
-    per-beacon verdict still comes from feeding it a reference
-    position (a reference tag at a known spot) directly. Only
-    the beacons on the track's current floor are fed to the
-    monitor, since a beacon heard through a slab would read as
-    drift.
+    not fed until the tally settles — fifteen scored steps, the
+    point the slowest beacon's pick curve reaches the right
+    exclusion on every seed — and the steps before it settles
+    are held back and fed in order against the settled
+    reference, so the monitor's history is the whole walk
+    against one reference: feeding from the first step alarms
+    on the wrong beacon while the pick is still flipping, and
+    dropping the held steps trades one beacon's fake decline
+    for another's. A walk too short to settle never feeds its
+    monitor. The monitor is still a consistency check on the
+    live track, and the reliable per-beacon verdict still comes
+    from feeding it a reference position (a reference tag at a
+    known spot) directly. Only the beacons on the track's
+    current floor are fed to the monitor, since a beacon heard
+    through a slab would read as drift.
     """
 
     def __init__(self, engine: PositioningEngine,
@@ -477,6 +508,22 @@ class LiveTracker:
         # with no opinion about which beacon disagrees.
         self._drift_exclusion_scores: dict[str, deque[float]] = {}
         self._drift_exclusion: str | None = None
+        # Steps held back from the drift monitor while the
+        # consensus tally settles: (readings on the step's
+        # floor, floor, live position), in step order. Once the
+        # tally settles they are fed in order against the
+        # settled reference, so the monitor's history is the
+        # whole walk against one reference instead of starting
+        # mid-walk. Forgotten on reset, with the tally.
+        self._drift_pending: list[tuple[dict[str, float], int,
+                                       tuple[float, float]]] = []
+        # Whether the consensus tally has settled — set the
+        # first time every scored exclusion holds its settle
+        # share of steps. Once set it stays set for the track:
+        # the reference may still change hands later (a beacon
+        # going bad mid-walk), but the monitor is already being
+        # fed, so there is nothing left to hold back.
+        self._drift_settled = False
 
     @property
     def last_position(self) -> LivePosition | None:
@@ -726,9 +773,10 @@ class LiveTracker:
         return live
 
     def _drift_reference(self, heard: dict[str, float],
-                         position) -> tuple[float, float]:
+                         position) -> tuple[float, float] | None:
         """The position the drift monitor measures residuals
-        against for this step.
+        against for this step, or None when the reference is not
+        settled yet and the monitor must not be fed.
 
         ``heard`` is this step's readings from the beacons on the
         track's current floor, ``position`` the live position just
@@ -743,11 +791,22 @@ class LiveTracker:
         changes when a challenger fits a third better, so one
         noisy step cannot flip the reference. The scores are
         compared as means, so a beacon heard less often is not
-        favoured for having a shorter tally. When fewer than
-        four beacons were heard on this floor no exclusion leaves
-        three to fit from, so the live position is the reference
-        — the old behaviour — and when a fit fails (degenerate
-        geometry) that exclusion is skipped for the step.
+        favoured for having a shorter tally. The tally still
+        scores every exclusion on every step before it settles,
+        but the monitor is only fed once every scored exclusion
+        holds at least DRIFT_CONSENSUS_SETTLE_STEPS scores: the
+        first pick is made on one step's evidence and is wrong
+        most of the time, so feeding from step 0 alarms on the
+        wrong beacon for the first dozen frames and writes the
+        pick's flip into the fed history as a fake decline. The
+        caller holds the steps before the tally settles and feeds
+        them once it does, against the settled reference — the
+        None return is the signal to hold, not to drop. When
+        fewer than four beacons were heard on this floor no
+        exclusion leaves three to fit from, so the live position
+        is the reference — the old behaviour — and when a fit
+        fails (degenerate geometry) that exclusion is skipped
+        for the step.
         """
         if len(heard) < 4:
             return (position.x, position.y)
@@ -789,7 +848,37 @@ class LiveTracker:
                 and means[best] < DRIFT_CONSENSUS_SWITCH_MARGIN
                 * means[self._drift_exclusion]):
             self._drift_exclusion = best
+        # The tally is still settling: every scored exclusion
+        # needs its settle share of steps before the monitor is
+        # fed, so the first fed reading is already against the
+        # settled reference. The pick keeps updating above, so
+        # when the tally settles the reference is the settled
+        # pick, not the first step's guess.
+        if min(len(self._drift_exclusion_scores[excluded])
+               for excluded in fits) < DRIFT_CONSENSUS_SETTLE_STEPS:
+            return None
+        self._drift_settled = True
         return fits[self._drift_exclusion]
+
+    def _drift_reference_for(self, heard: dict[str, float],
+                             live: tuple[float, float]
+                             ) -> tuple[float, float]:
+        """The consensus reference for a held-back step, now
+        that the tally has settled: the position fitted from
+        this step's readings with the settled exclusion left
+        out. Falls back to the step's live position when too
+        few beacons were heard for an exclusion, or when the
+        fit fails — the same fallback the live path uses.
+        """
+        if len(heard) < 4 or self._drift_exclusion is None:
+            return live
+        subset = {beacon_id: value
+                  for beacon_id, value in heard.items()
+                  if beacon_id != self._drift_exclusion}
+        try:
+            return self.engine.estimate_raw(subset)
+        except ValueError:
+            return live
 
     def _drift_alarms_at(self, position, heard_now: set[str],
                          rssi: dict[str, float]
@@ -807,7 +896,19 @@ class LiveTracker:
         depth, so a beacon heard through a slab never reaches
         the monitor at all. A step too thin to locate never
         reaches here, so the monitor is only fed positions the
-        tracker actually produced.
+        tracker actually produced. While the consensus tally is
+        still settling the step is held back, not dropped: once
+        the tally settles the held steps are fed in order
+        against the settled reference, then the current step,
+        so the monitor's history is the whole walk against one
+        reference and the early frames carry no alarms, rather
+        than alarms on the wrong beacon while the pick is still
+        flipping. A step with too few beacons heard for an
+        exclusion is held back the same way when a consensus is
+        still forming, and fed against its live position when
+        the tally settles; when no consensus ever forms — fewer
+        than four beacons heard on every step — there is
+        nothing to settle, so the step is fed live as before.
         """
         if self._drift_monitor is None:
             return ()
@@ -815,6 +916,30 @@ class LiveTracker:
                  if self.engine.beacons[beacon_id].floor
                  == position.floor}
         reference = self._drift_reference(heard, position)
+        if reference is None or not self._drift_settled:
+            # Still settling (or a thin step while a consensus
+            # is forming): hold this step for the flush. When
+            # no consensus ever forms the tally stays empty and
+            # _drift_reference returns the live position with
+            # _drift_settled False — but then nothing is held
+            # back either, so feed live as before.
+            if self._drift_pending or self._drift_exclusion_scores:
+                self._drift_pending.append(
+                    (heard, position.floor,
+                     (position.x, position.y)))
+                return ()
+            reference = (position.x, position.y)
+        if self._drift_pending:
+            # The tally has settled: feed the held steps first,
+            # in order, each against the settled reference,
+            # then the current step below.
+            for held_heard, held_floor, held_live in self._drift_pending:
+                held_reference = self._drift_reference_for(
+                    held_heard, held_live)
+                self._drift_monitor.observe(
+                    (held_reference[0], held_reference[1], held_floor),
+                    held_heard)
+            self._drift_pending.clear()
         self._drift_monitor.observe(
             (reference[0], reference[1], position.floor), heard)
         return tuple(self._drift_monitor.alarms())
@@ -829,6 +954,8 @@ class LiveTracker:
         self._last = None
         self._drift_exclusion_scores.clear()
         self._drift_exclusion = None
+        self._drift_pending.clear()
+        self._drift_settled = False
         self._plan_t0 = None
         if self._drift_monitor is not None:
             self._drift_monitor.reset()

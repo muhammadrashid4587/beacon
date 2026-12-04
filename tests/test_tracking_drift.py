@@ -208,6 +208,95 @@ class LiveTrackerDriftTest(unittest.TestCase):
                               if b != "D" and n},
                              {}, f"seeds {seeds.start}-{seeds.stop - 1}")
 
+    def test_monitor_held_back_until_the_tally_settles(self):
+        # D reads 8 dB too quiet, seed 7: the tally needs 15
+        # scored steps before it settles, so the first fourteen
+        # positions carry no drift data at all — the monitor has
+        # not been fed, its classifications read zero samples —
+        # and the alarm lands on D at the flush, frame 14, not
+        # on A at frame 4 while the pick is still flipping.
+        steps = _walk(7, lambda s: s["rssi"].__setitem__(
+            "D", s["rssi"]["D"] - 8.0))
+        monitor = DriftMonitor(BEACONS)
+        tracker = LiveTracker(PositioningEngine(BEACONS),
+                              drift_monitor=monitor)
+        for i, step in enumerate(steps[:14]):
+            position = tracker.feed(step["rssi"], float(i))
+            self.assertEqual(position.drift_alarms, ())
+            self.assertIsNone(monitor.status("D"))
+        self.assertEqual(
+            [c.samples for c in tracker.drift_classifications()],
+            [0, 0, 0, 0])
+        position = tracker.feed(steps[14]["rssi"], 14.0)
+        self.assertEqual([a.id for a in position.drift_alarms], ["D"])
+        self.assertEqual([a.id for a in tracker.drift_alarms], ["D"])
+
+    def test_no_wrong_beacon_alarm_frame_on_a_quiet_walk(self):
+        # D reads 8 dB too quiet on 100-seed sweeps, in-sample
+        # and out of sample: no other beacon alarms on any frame
+        # of any seed — the early-frame A flicker is gone, since
+        # the monitor is only fed once the tally settles and the
+        # held steps flush against the settled reference — and
+        # the first D alarm is frame 14 on every seed, the flush
+        # frame, where the monitor already holds 15 readings.
+        for seeds in (range(1, 101), range(101, 201)):
+            wrong = 0
+            for seed in seeds:
+                _, positions = _run(_walk(
+                    seed, lambda s: s["rssi"].__setitem__(
+                        "D", s["rssi"]["D"] - 8.0)))
+                for position in positions:
+                    if position is None:
+                        continue
+                    for alarm in position.drift_alarms:
+                        if alarm.id != "D":
+                            wrong += 1
+                d_frames = [i for i, position in enumerate(positions)
+                            if position is not None
+                            and any(a.id == "D"
+                                    for a in position.drift_alarms)]
+                self.assertEqual(d_frames[0], 14, f"seed {seed}")
+            self.assertEqual(wrong, 0,
+                             f"seeds {seeds.start}-{seeds.stop - 1}")
+
+    def test_steady_offset_fake_sag_tallies(self):
+        # A steady -8 dB offset is a level, not a decline — but
+        # the consensus reference's own position error varies
+        # along the walk, so the fed history can still read as a
+        # fall. Feeding the whole walk against one settled
+        # reference keeps that misread small: across all four
+        # beacons the offset reads battery-sag on 21 of 100
+        # seeds in-sample (22 out of sample), against 90 before
+        # the settle-and-flush, with the end alarms unchanged.
+        expected = {
+            "A": ({"A": 97}, {"A": 98}, 3, 2),
+            "B": ({"B": 95, "C": 4}, {"B": 96, "C": 1}, 15, 14),
+            "C": ({"C": 93}, {"C": 94}, 2, 6),
+            "D": ({"D": 87}, {"D": 88}, 1, 0),
+        }
+        for target, (end_in, end_out, sag_in, sag_out) in (
+                (t, expected[t]) for t in "ABCD"):
+            for seeds, end, sag in (
+                    (range(1, 101), end_in, sag_in),
+                    (range(101, 201), end_out, sag_out)):
+                alarms: dict[str, int] = {}
+                sags = 0
+                for seed in seeds:
+                    tracker, _ = _run(_walk(
+                        seed, lambda s, t=target: s["rssi"].__setitem__(
+                            t, s["rssi"][t] - 8.0)))
+                    for alarm in tracker.drift_alarms:
+                        alarms[alarm.id] = alarms.get(alarm.id, 0) + 1
+                    for c in tracker.drift_classifications():
+                        if c.id == target and c.verdict == "battery-sag":
+                            sags += 1
+                self.assertEqual(alarms, end,
+                                 f"{target} seeds "
+                                 f"{seeds.start}-{seeds.stop - 1}")
+                self.assertEqual(sags, sag,
+                                 f"{target} seeds "
+                                 f"{seeds.start}-{seeds.stop - 1}")
+
     def test_quiet_beacon_mid_walk_sweep(self):
         # D goes 8 dB quiet halfway through the walk (step 20 of
         # 40): the consensus has one window of readings to work

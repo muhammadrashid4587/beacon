@@ -870,7 +870,7 @@ alarmed mid-track and cleared is badged while it was alarming
 and unmarked once it cleared, and a beacon that only starts
 alarming late appears part-way through. The legend carries the
 alarm history in one line, e.g. `Drift alarms during replay: A
-+13.2 dB (moved), frames 4–39`, with each beacon's frame
++13.2 dB (moved), frames 14–39`, with each beacon's frame
 range and the residual and verdict at its last alarming frame
 — or `none` when nothing alarms on any frame. The marking
 composes with the replay's coverage heatmap, and the legend
@@ -901,11 +901,11 @@ showed now plays back as a badge that appears and disappears
 — and the frame range in the legend says exactly when.
 
 Measured behaviour: on the default ward walk with beacon A
-reading 12 dB too loud, the replay badges A on frames 4–39
-— the first alarm is frame 4, as soon as the monitor has its
-5 readings, at +11.4 dB on seed 7 (+13.2 dB seed 1, +12.4 dB
+reading 12 dB too loud, the replay badges A on frames 14–39
+— the first alarm is frame 14, when the tally settles and the
+held steps flush, at +12.0 dB on seed 7 (+13.3 dB seed 1, +13.2 dB
 seed 3) — and the summary reads `A +13.2 dB (moved),
-frames 4–39` on seed 7 (+14.1 dB `noisy` seed 1, +12.7 dB
+frames 14–39` on seed 7 (+14.1 dB `noisy` seed 1, +12.7 dB
 `moved` seed 3), the same final alarm and verdict the
 overlay carries, since both read the same last row. The C
 flicker the old live-position reference showed on seed 7 —
@@ -936,9 +936,8 @@ a missing strip. `python3 -m beacon.cli --map-overlay
 ward-a-track.json --map-output ward-a-track-replay.svg
 --map-replay --map-drift` renders it (v0.41.0). Measured
 behaviour: on the default ward walk with beacon A reading 12 dB
-too loud, the strip shows A 4–39 on seed 7 and no C — A
-purple for frames 4–7, where the monitor calls it noisy, then
-amber for 8–23, grey for 24–28, and amber again for
+too loud, the strip shows A 14–39 on seed 7 and no C — A
+amber for frames 14–23, grey for 24–28, and amber again for
 29–39, where it calls it moved, matching the per-frame badges
 exactly; seeds 1 and 3 show A only.
 
@@ -1001,7 +1000,7 @@ Measured behaviour (v0.42.0): on the default ward walk, seed
 7, with beacon A reading 12 dB too loud and the plan's levels
 A=0.2, B=0.9, C=0.9, D=0.9 — A due 3 dB loss now, the rest due
 2 dB noise in 11.3 h — the replay marks all four beacons on
-every frame and checks A `confirmed, alarm from frame 4`,
+every frame and checks A `confirmed, alarm from frame 14`,
 and B, C and D `not observed in this track`. C used to read
 `contradicted, alarm from frame 25` — its 11.3 h forecast
 against a flicker alarm 25 seconds in — but the consensus
@@ -1055,10 +1054,10 @@ Measured behaviour (v0.43.0): two simulated walks through one
 reading 12 dB too loud, tag-2 the reverse walk, seed 11,
 healthy — with the plan's levels A=0.2, B=0.9, C=0.9, D=0.9:
 the replay draws two dots, two trails, 80 ellipses and 80
-timestamp labels; tag-1 alarms on A frames 4–39 (noisy,
-then moved, uncertain, moved again) and C never alarms,
+timestamp labels; tag-1 alarms on A frames 14–39 (moved,
+then uncertain, then moved again) and C never alarms,
 tag-2 alarms on nothing; tag-1's forecast checks read A
-`confirmed, alarm from frame 4`, and B, C and D `not observed
+`confirmed, alarm from frame 14`, and B, C and D `not observed
 in this track`, while tag-2 — carrying the same forecasts,
 due on the same beacons — reads all four `not observed in
 this track`.
@@ -6082,3 +6081,110 @@ a beacon `noisy` or `moved` on about a quarter of seeds with
 no alarm — false verdicts, not false alarms. The roadmap grows
 as new needs surface — the consensus reference is the latest
 addition.
+
+## The monitor waits for the reference to settle
+
+The v0.83.0 notes left two honest limits: the early-frame A
+flicker — A alarming for the first dozen frames on most
+D-quiet walks while the tally is still filling — and the
+`noisy`-instead-of-`uncertain` verdict on a steady offset.
+v0.84.0 takes the measurement on both, and ships the fix for
+the first. The flicker is the first pick: it is made on one
+step's scores, and on a beacon 8 dB too quiet it names the
+right beacon on only about a fifth of seeds then (22
+in-sample, 24 out of sample). The pick settles at different
+speeds per beacon — D by step 9 or 10 on every seed, C by
+step 3, B plateauing at 93% and never reaching 100%, A the
+slowest at 79% on step 9, 86% on step 10, 100% only on step
+15 — so fifteen scored steps, three quarters of the 20-step
+tally, is the settle point the slowest beacon's pick curve
+gives. The tracker holds the steps before the tally settles
+and feeds them in order once it does, each against the settled
+reference, so the monitor's history is the whole walk against
+one reference: the first fed reading is already the settled
+pick, and the first alarm is the flush frame, not the first
+step's guess.
+
+Holding the steps matters as much as waiting. Dropping them
+instead — feeding only from the settle point — moves the
+level-drop gate to a shorter history, and the steady offset
+reads `battery-sag` on 27 of 100 C seeds, against 2 when the
+whole walk is fed; at ten settled steps with dropping, the
+fake decline totals 74 across the four beacons, against 90
+fed from step 0. Backfilling at ten steps already repairs
+most of it (42), and at fifteen — where A's pick is finally
+settled too — it totals 21 in-sample (22 out of sample):
+
+| steady -8 dB offset | fed from step 0 | drop at 10 | backfill at 10 | backfill at 15 |
+|---|---|---|---|---|
+| A reads `battery-sag` | 50 | 3 | 22 | 3 |
+| B reads `battery-sag` | 17 | 44 | 16 | 15 |
+| C reads `battery-sag` | 2 | 27 | 2 | 2 |
+| D reads `battery-sag` | 21 | 0 | 2 | 1 |
+| total, seeds 1–100 | 90 | 74 | 42 | 21 |
+
+The end alarms do not move anywhere: a quiet beacon alarms
+on the same seeds fed from step 0 as fed after the flush
+(A 97/98, B 95/96, C 93/94, D 87/88, loud D 100/100, the
+mid-walk quiet beacon 60/61, the 7 m move 68/70, healthy and
+slow-sag walks alarming on none), because the flush feeds the
+same readings the old code fed — only against one settled
+reference instead of a flipping one. What moves is the
+flicker and the first alarm. On a D 8 dB quiet walk no other
+beacon alarms on any frame of any seed (was A on 80 of 100
+seeds in both samples, frames 4–19), and the first D alarm is
+frame 14 on every seed in both samples (was median 16,
+range 4–23) — the alarm is earlier as well as right, because
+the flushed window already holds 15 readings at the
+reference's full size. The mid-walk quiet beacon's transient
+wrong-beacon frames fall too, from 15 seeds in-sample (22 out
+of sample) to 8 (13), and a healthy walk's from 8 (10) to 2
+(0) — the thin first window the old code alarmed on is a
+fifteen-reading window now. The replay shows it: a loud A
+badges frames 14–39, 26 frames, `moved` 14–23, `uncertain`
+24–28, `moved` 29–39, with no early noisy stretch, and the
+first alarm reads +12.0 dB on seed 7 (+13.3 dB seed 1, +13.2 dB
+seed 3) — the end alarm and verdict are unchanged.
+
+Two costs were measured and kept. Fifteen steps is later
+than ten: the first alarm is frame 14, not frame 9, and a
+walk shorter than fifteen steps never feeds its monitor at
+all — too short a walk to settle a reference is too short to
+alarm on. And on a moved walk the flush still catches the
+pick forming: B alarms at the flush frame on 17 seeds
+in-sample (13 out of sample) before the pick settles on the
+moved D — the end alarm is unchanged.
+
+The `noisy` verdict is not repaired, and the measurement says
+why. A steady -8 dB offset still reads `noisy` on 85 of 100
+D seeds in-sample (89 out of sample), `uncertain` on 14 (11)
+— the fake-sag misread is gone (21 to 1), but the noisy call
+stands. The spread probe separates the causes: fed true
+positions, the same offset's window spreads a median 1.88 dB
+and reads `uncertain` on 100 of 100 seeds, while through the
+live track it spreads a median 5.21 dB — the raw
+three-beacon reference's own position error, varying along
+the walk, adds about 4.9 dB in quadrature — and a genuinely
+noisy beacon spreads a median 7.11 dB and reads `noisy` on 99.
+The two distributions overlap (the offset's 90th percentile
+is 6.46 dB, the noisy beacon's 10th is 5.74 dB), and the
+healthy beacons' spreads stay near 1.5 dB, so no per-beacon
+statistic separates them: the reference error shows up only
+in the excluded beacon's residual, never in the beacons the
+fit was built from. A healthy walk's false verdicts stand
+unchanged too — a beacon reads `noisy` or `moved` on about a
+quarter of seeds with no alarm. Three alternatives were
+measured and rejected alongside the shipped one: settling at
+ten steps (A's pick is not settled — A reads `battery-sag` on
+22 seeds and B flickers at the flush on 13); settling at
+twenty (the mid-walk wrong-beacon frames jump to 40 seeds
+in-sample, 36 of them on C, the mid-walk quiet beacon's
+verdict flips from `battery-sag` to `noisy` on most seeds,
+and the first alarm moves to frame 23, for no gain anywhere); and raising the
+monitor's expected noise to cover the reference error (a
+fitted threshold on two overlapping distributions — it would
+let genuinely noisy beacons through at the same rate it
+repairs offsets). The verdict stays a hint; the alarm is the
+feature, and the alarm is now on the right beacon from the
+first frame it appears. The roadmap grows as new needs surface
+— the settled reference is the latest addition.

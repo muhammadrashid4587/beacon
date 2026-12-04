@@ -5053,9 +5053,11 @@ class TestLiveTrackExport(unittest.TestCase):
     def _drifted_track(self, offset=12.0):
         """Feed the default walk through a tracker with a drift
         monitor, with beacon A reading ``offset`` dB too loud the
-        whole walk, so A alarms from step 4 (once the monitor has
-        its 5 readings) at a rolling mean near +8 dB — attenuated
-        from +12 dB because the estimate is pulled towards A."""
+        whole walk, so A alarms from step 14 (once the tally
+        settles and the held steps flush) at a rolling mean near
+        +12 dB — the consensus reference leaves A out of the fit,
+        so its residual is not attenuated by the pull on the
+        estimate the way it was against the live position."""
         steps = simulate_walk(rectangular_walk(20.0, 12.0, 10),
                               BEACONS, noise_db=2.0, seed=7)
         tracker = LiveTracker(PositioningEngine(BEACONS),
@@ -5072,22 +5074,28 @@ class TestLiveTrackExport(unittest.TestCase):
         rows = track_rows(positions)
         self.assertEqual(len(rows), 40)
         # The monitor needs 5 readings before it can alarm, so
-        # the first rows carry no alarms.
+        # the first rows carry no alarms — and the tally needs 15
+        # scored steps before it settles, so the first rows carry
+        # no alarms at all: the monitor is not fed until the
+        # flush at step 14.
         self.assertEqual(rows[0]["drift_alarms"], [])
         self.assertEqual(rows[0]["drift_alerts"], [])
         self.assertEqual(rows[3]["drift_alarms"], [])
-        # From step 4 A alarms, on the right beacon, at a mean
+        self.assertEqual(rows[13]["drift_alarms"], [])
+        # From step 14 A alarms, on the right beacon, at a mean
         # near the full +12 dB — the consensus reference leaves A
         # out of the fit, so its residual is not attenuated by the
-        # pull on the estimate.
-        alarm = next(a for a in rows[5]["drift_alarms"]
+        # pull on the estimate — and the flush gives the monitor
+        # 15 readings at once, so the first alarm already rests
+        # on a full window's worth of evidence.
+        alarm = next(a for a in rows[14]["drift_alarms"]
                      if a["id"] == "A")
         self.assertGreaterEqual(alarm["mean_residual_db"], 11.0)
         self.assertLessEqual(alarm["mean_residual_db"], 12.5)
         self.assertGreaterEqual(alarm["samples"], 5)
         self.assertTrue(any(a.startswith("A: RSSI +")
                             and a.endswith("dB off calibration")
-                            for a in rows[5]["drift_alerts"]))
+                            for a in rows[14]["drift_alerts"]))
         # The alarm is still on A at the end of the walk, and
         # only on A.
         last = rows[-1]["drift_alarms"]
@@ -5123,18 +5131,18 @@ class TestLiveTrackExport(unittest.TestCase):
         self.assertEqual({c["verdict"] for c in
                           rows[0]["drift_classifications"]},
                          {"uncertain"})
-        # From step 4 the monitor has its 5 readings: A
-        # classifies "noisy" at a mean near +11 dB — the
-        # consensus reference is a raw three-beacon fit, so its
-        # own position error spreads A's residuals past the
-        # noisy gate this early — while the other three stay
-        # healthy.
+        # From step 14 the monitor has its 15 readings — the
+        # held steps flushed against the settled reference — so
+        # A classifies "moved" at a mean near +12 dB, while the
+        # other three stay healthy. Before the flush the monitor
+        # has no readings at all, so every verdict is
+        # "uncertain", not missing.
         by_id = {c["id"]: c
-                 for c in rows[4]["drift_classifications"]}
-        self.assertEqual(by_id["A"]["verdict"], "noisy")
+                 for c in rows[14]["drift_classifications"]}
+        self.assertEqual(by_id["A"]["verdict"], "moved")
         self.assertGreaterEqual(by_id["A"]["mean_residual_db"], 10.5)
         self.assertLessEqual(by_id["A"]["mean_residual_db"], 12.5)
-        self.assertEqual(by_id["A"]["samples"], 5)
+        self.assertEqual(by_id["A"]["samples"], 15)
         self.assertEqual(by_id["B"]["verdict"], "healthy")
         self.assertEqual(by_id["C"]["verdict"], "healthy")
         self.assertEqual(by_id["D"]["verdict"], "healthy")
@@ -6427,16 +6435,16 @@ class TestDriftTrackReplay(unittest.TestCase):
                      for i, step in enumerate(steps)]
         rows = track_rows(positions)
         svg = render_track_replay(rows, BEACONS, drift=True)
-        # Seed 7: A alarms on frames 4–39, and only A — the
+        # Seed 7: A alarms on frames 14–39, and only A — the
         # consensus reference leaves loud A out of the fit, so C
         # no longer flickers into alarm the way it did against
         # the dragged live position (frames 25–33, +5.1 dB,
         # moved), and the per-frame marking now agrees with the
         # end-of-track badge instead of showing a flicker it
         # never showed.
-        self.assertEqual(svg.count('data-drift-alarm="A"'), 36)
+        self.assertEqual(svg.count('data-drift-alarm="A"'), 26)
         self.assertEqual(svg.count('data-drift-alarm="C"'), 0)
-        self.assertEqual(svg.count('data-drift-alarm="'), 36)
+        self.assertEqual(svg.count('data-drift-alarm="'), 26)
         self.assertIn('data-drift-alarm="A"', svg)
         self.assertNotIn('data-drift-alarm="C"', svg)
         # Seed 7: A alarms at +13.2 dB on 20 readings and the
@@ -6444,7 +6452,7 @@ class TestDriftTrackReplay(unittest.TestCase):
         # the export carries, now on the replay.
         self.assertIn("ALARM +13.2 dB \u00b7 moved", svg)
         self.assertIn("Drift alarms during replay: "
-                      "A +13.2 dB (moved), frames 4–39", svg)
+                      "A +13.2 dB (moved), frames 14–39", svg)
 
     def test_timeline_strip_matches_per_frame_alarm_data(self):
         # Seed 7, A 12 dB too loud: the strip shows exactly the
@@ -6470,18 +6478,16 @@ class TestDriftTrackReplay(unittest.TestCase):
         svg = render_track_replay(rows, BEACONS, drift=True)
         frame_drift = [_drift_state_at_row(row) for row in rows]
         expected = _alarm_ranges(frame_drift)
-        # A's verdict changes mid-alarm — noisy on frames 4–7,
-        # moved on 8–23, uncertain on 24–28, moved again from
-        # frame 29 — so its run splits where the verdict changes.
-        # The early noisy stretch is the consensus reference
-        # settling: a raw three-beacon fit is noisier than the
-        # filtered live estimate, and the exclusion is still
-        # being chosen in the first steps, so A's early residuals
-        # spread past the noisy gate until the window fills with
-        # readings against one steady reference.
+        # A's verdict changes mid-alarm — moved on frames 14–23,
+        # uncertain on 24–28, moved again from frame 29 — so its run
+        # splits where the verdict changes. The alarm starts at
+        # frame 14, when the tally settles and the held steps
+        # flush, so there is no early noisy stretch: the first
+        # verdict already rests on 15 readings against the
+        # settled reference.
         self.assertEqual(expected, {
-            "A": [(4, 7, "noisy"), (8, 23, "moved"),
-                  (24, 28, "uncertain"), (29, 39, "moved")]})
+            "A": [(14, 23, "moved"), (24, 28, "uncertain"),
+                  (29, 39, "moved")]})
         found: dict[str, list[tuple[int, int, str | None]]] = {}
         for beacon_id, group in re.findall(
                 r'<g data-drift-timeline="([^"]+)">(.*?)</g>',
@@ -6498,15 +6504,15 @@ class TestDriftTrackReplay(unittest.TestCase):
                      verdict.group(1) if verdict else None))
         self.assertEqual(found, expected)
         # The segments are coloured by their verdict, not all
-        # red: A's first segment is the noisy purple, the next
-        # the moved amber, then the uncertain grey, then moved
-        # amber again — and there is no C row at all, since C
-        # never alarms.
-        self.assertIn('fill="#8e44ad" '
-                      'data-drift-timeline-range="4-7" '
-                      'data-drift-verdict="noisy"', svg)
+        # red: A's first segment is the moved amber, then the
+        # uncertain grey, then moved amber again — and there is
+        # no C row at all, since C never alarms. The early noisy
+        # stretch is gone: the flush gives the monitor 15
+        # readings at once, so the first verdict is already
+        # settled instead of spreading past the noisy gate while
+        # the reference is still being chosen.
         self.assertIn('fill="#e67e22" '
-                      'data-drift-timeline-range="8-23" '
+                      'data-drift-timeline-range="14-23" '
                       'data-drift-verdict="moved"', svg)
         self.assertIn('fill="#7f8c8d" '
                       'data-drift-timeline-range="24-28" '
@@ -6515,11 +6521,11 @@ class TestDriftTrackReplay(unittest.TestCase):
                       'data-drift-timeline-range="29-39" '
                       'data-drift-verdict="moved"', svg)
         self.assertIn("Drift alarm timeline", svg)
-        self.assertIn("A \u00b7 frames 4\u201339", svg)
+        self.assertIn("A \u00b7 frames 14\u201339", svg)
         self.assertNotIn("C \u00b7 frames", svg)
-        # The ranges cover exactly the alarming frames: 36 for
+        # The ranges cover exactly the alarming frames: 26 for
         # A and none for C, the same counts the badges carry.
-        self.assertEqual(svg.count('data-drift-alarm="A"'), 36)
+        self.assertEqual(svg.count('data-drift-alarm="A"'), 26)
         self.assertEqual(svg.count('data-drift-alarm="C"'), 0)
 
     def test_timeline_strip_splits_disjoint_alarms(self):
@@ -6895,8 +6901,8 @@ class TestForecastCheckTrackReplay(unittest.TestCase):
         # Seed 7, A 12 dB too loud, plan levels A=0.2 (due now)
         # and the rest at 0.9 (2 dB noise in 11.3 h): the check
         # reads the same per-frame rows as the drift badges, so
-        # it agrees with them frame for frame — A alarms 4–39
-        # and its due forecast is confirmed from frame 4, and
+        # it agrees with them frame for frame — A alarms 14–39
+        # and its due forecast is confirmed from frame 14, and
         # B, C and D never alarm, so their forecasts are not
         # observed. C used to flicker into alarm on frames 25–33
         # against its 11.3 h forecast and read contradicted; the
@@ -6928,12 +6934,12 @@ class TestForecastCheckTrackReplay(unittest.TestCase):
             svg.count('data-forecast-outcome="contradicted"'), 0)
         self.assertEqual(
             svg.count('data-forecast-outcome="not observed"'), 120)
-        self.assertEqual(svg.count('data-drift-alarm="A"'), 36)
+        self.assertEqual(svg.count('data-drift-alarm="A"'), 26)
         self.assertEqual(svg.count('data-drift-alarm="C"'), 0)
         self.assertIn("F: 3 dB loss now \u00b7 confirmed", svg)
         self.assertIn("F: 2 dB noise in 11.3h \u00b7 not observed", svg)
         self.assertIn("Forecast check \u2014 A: 3 dB loss now, "
-                      "confirmed, alarm from frame 4", svg)
+                      "confirmed, alarm from frame 14", svg)
         self.assertIn("Forecast check \u2014 B: 2 dB noise in 11.3h, "
                       "not observed in this track", svg)
         self.assertIn("Forecast check \u2014 C: 2 dB noise in 11.3h, "
@@ -7254,29 +7260,29 @@ class TestMultiDeviceTrackReplay(unittest.TestCase):
                                   forecast=True)
         self.assertEqual(svg.count('data-dot="true"'), 2)
         self.assertEqual(svg.count("data-timestamp="), 80)
-        # tag-1 alarms on A from frame 4 (noisy, then moved,
-        # uncertain, moved again); C no longer flickers — the
+        # tag-1 alarms on A from frame 14 (moved, uncertain,
+        # moved again); C no longer flickers — the
         # consensus reference leaves loud A out of the fit, so
         # the dragged estimate's false C alarm is gone — and
         # tag-2 never alarms.
         self.assertEqual(
             svg.count('data-drift-alarm-frame="A" data-device="tag-1"'),
-            36)
+            26)
         self.assertEqual(
             svg.count('data-drift-alarm-frame="C" data-device="tag-1"'),
             0)
         self.assertNotIn(
             'data-drift-alarm-frame="A" data-device="tag-2"', svg)
-        self.assertIn("tag-1 · A · frames 4–39", svg)
+        self.assertIn("tag-1 · A · frames 14–39", svg)
         self.assertNotIn("tag-1 · C · frames", svg)
         self.assertIn("Drift alarms during replay — tag-1: "
-                      "A +13.2 dB (moved), frames 4–39", svg)
+                      "A +13.2 dB (moved), frames 14–39", svg)
         self.assertIn("Drift alarms during replay — tag-2: none", svg)
         # tag-1's forecast is confirmed for A; C's is not
         # observed, since C never alarms — tag-2 carries the same
         # forecasts but alarms on nothing.
         self.assertIn("Forecast check — tag-1 · A: 3 dB loss now, "
-                      "confirmed, alarm from frame 4", svg)
+                      "confirmed, alarm from frame 14", svg)
         self.assertIn("Forecast check — tag-1 · C: 2 dB noise in 11.3h, "
                       "not observed in this track", svg)
         self.assertIn("Forecast check — tag-2 · A: 3 dB loss now, "
