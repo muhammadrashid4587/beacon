@@ -43,6 +43,8 @@ from .replay import render_track_replay
 from .schedule import replacement_schedule
 from .simulate import (rectangular_walk, simulate_multifloor_walk,
                        simulate_walk, two_floor_walk)
+from .sweep import (ALL_SCENARIOS, CANONICAL_SCENARIOS,
+                    format_sweep_table, run_drift_sweep, write_sweep_json)
 from .tracking import (LivePosition, evaluate_smoothed_live_track,
                        format_report_line)
 from .validation import validate_floor_layouts
@@ -186,6 +188,66 @@ def run_drift_classify(args: argparse.Namespace) -> int:
               f"{result.residual_std_db:7.2f} "
               f"{revisit:>10} {result.revisit_pairs:5d}")
         print(f"       {result.reason}")
+    return 0
+
+
+def _parse_sweep_loops(spec: str) -> list[int]:
+    """Parse a --sweep-loops "1,2,3" spec, or raise ValueError."""
+    loops = []
+    for part in spec.split(","):
+        value = int(part.strip())
+        if value < 1:
+            raise ValueError("--sweep-loops takes loop counts of 1+")
+        loops.append(value)
+    if not loops:
+        raise ValueError("--sweep-loops takes at least one loop count")
+    return sorted(set(loops))
+
+
+def _parse_seed_range(spec: str) -> range:
+    """Parse a --sweep-seeds "1-100" spec, or raise ValueError."""
+    start_text, end_text = spec.split("-", 1)
+    start, end = int(start_text), int(end_text)
+    if start < 1 or end < start:
+        raise ValueError("--sweep-seeds takes START-END with 1 <= START "
+                         "<= END")
+    return range(start, end + 1)
+
+
+def _parse_sweep_scenarios(spec: str) -> tuple[str, ...]:
+    """Parse a --sweep-scenarios "slow-sag,quiet" spec."""
+    names = tuple(part.strip() for part in spec.split(",") if part.strip())
+    if not names:
+        raise ValueError("--sweep-scenarios takes at least one scenario")
+    unknown = sorted(set(names) - set(ALL_SCENARIOS))
+    if unknown:
+        raise ValueError(f"unknown scenario: {unknown[0]!r} "
+                         f"(known: {', '.join(ALL_SCENARIOS)})")
+    return names
+
+
+def run_drift_sweep_cli(args: argparse.Namespace) -> int:
+    """Run the drift-classification sweeps and print the table.
+
+    Every scenario in ``--sweep-scenarios`` on every loop count in
+    ``--sweep-loops`` over the seeds in ``--sweep-seeds`` — the
+    tallies the README's sweep tables report, so a longer walk is
+    measured the same way a two- or three-loop walk was, instead
+    of argued about. ``--sweep-json`` also writes the tallies as
+    JSON for the README's tables.
+    """
+    try:
+        loops = _parse_sweep_loops(args.sweep_loops)
+        seeds = _parse_seed_range(args.sweep_seeds)
+        scenarios = _parse_sweep_scenarios(args.sweep_scenarios)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    result = run_drift_sweep(loops, seeds, scenarios)
+    print(format_sweep_table(result))
+    if args.sweep_json is not None:
+        write_sweep_json(result, args.sweep_json)
+        print(f"\nwrote {args.sweep_json}")
     return 0
 
 
@@ -403,6 +465,34 @@ def main(argv=None) -> int:
                         "multi-floor walk, where two loops leave the "
                         "decline buried in the noise on three of "
                         "five seeds (default: 2)")
+    parser.add_argument("--drift-sweep", action="store_true",
+                        help="run the drift-classification sweeps "
+                        "instead of simulating a walk — every "
+                        "scenario in --sweep-scenarios on every loop "
+                        "count in --sweep-loops over the seeds in "
+                        "--sweep-seeds, and print the verdict "
+                        "tallies the README's sweep tables report")
+    parser.add_argument("--sweep-loops", default="1,2,3,4,5",
+                        metavar="N,...",
+                        help="with --drift-sweep, the loop counts to "
+                        "sweep over, e.g. 4,5 (default: 1,2,3,4,5)")
+    parser.add_argument("--sweep-seeds", default="1-100",
+                        metavar="START-END",
+                        help="with --drift-sweep, the seed range to "
+                        "sweep over, e.g. 101-200 for the "
+                        "out-of-sample run (default: 1-100)")
+    parser.add_argument("--sweep-scenarios",
+                        default=",".join(CANONICAL_SCENARIOS),
+                        metavar="NAME,...",
+                        help="with --drift-sweep, the scenarios to "
+                        "sweep: slow-sag, quiet, steady-offset, "
+                        "moved-7m, noisy, healthy, plus the "
+                        "slow-sag-0.12 probe (default: the six "
+                        "canonical scenarios)")
+    parser.add_argument("--sweep-json", default=None, metavar="PATH",
+                        help="with --drift-sweep, also write the "
+                        "tallies as JSON to PATH for the README's "
+                        "tables")
     parser.add_argument("--long-window", type=int, default=None,
                         metavar="N",
                         help="with --drift-classify, readings per "
@@ -460,10 +550,20 @@ def main(argv=None) -> int:
     if args.drift_classify:
         return run_drift_classify(args)
 
+    if args.drift_sweep:
+        return run_drift_sweep_cli(args)
+
     if (args.battery_degrade is not None or args.move_beacon is not None
             or args.multifloor or args.loops is not None):
         parser.error("--battery-degrade, --move-beacon, --multifloor "
                      "and --loops need --drift-classify")
+
+    if (args.sweep_loops != "1,2,3,4,5"
+            or args.sweep_seeds != "1-100"
+            or args.sweep_scenarios != ",".join(CANONICAL_SCENARIOS)
+            or args.sweep_json is not None):
+        parser.error("--sweep-loops, --sweep-seeds, --sweep-scenarios "
+                     "and --sweep-json need --drift-sweep")
 
     if args.validate_layout:
         validation = validate_floor_layouts(

@@ -6730,3 +6730,99 @@ cell too, barely detected at 1/100 in-sample and 3/100
 out-of-sample, a measured limit of this evidence,
 pending longer walks. The roadmap grows as new needs
 surface — the decisive re-test is the latest addition.
+
+## Longer walks do not recover the slow sag
+
+The pending direction from the v0.88.0 notes was longer
+walks, and this version measures it — with a sweep
+harness that lives in the repo now instead of in ad-hoc
+scripts, so the measurement can be repeated. `beacon/
+sweep.py` runs the same six scenarios the README's
+tables report — slow sag, quiet step, steady offset,
+7 m move, extra noise, healthy — through the live
+tracker on one to five loops, over 100 seeds in-sample
+and 100 out of sample, and tallies the target beacon's
+verdicts, its end alarm, the fake sags on the healthy
+beacons, and the median restart count:
+
+```sh
+python3 -m beacon.cli --drift-sweep
+python3 -m beacon.cli --drift-sweep --sweep-loops 4,5 --sweep-seeds 101-200
+python3 -m beacon.cli --drift-sweep --sweep-loops 4,5 --sweep-scenarios slow-sag-0.12 --sweep-json sweep.json
+```
+
+The harness reproduces the v0.88.0 "after" numbers on
+one to three loops exactly — slow sag 8 (8) on two loops
+and 24 (26) on three, quiet fake-sag 6 (8) and 3 (1),
+moved 72 (65) and 60 (65), noisy 98 (98), healthy 80
+(66) and 81 (75) — so the four- and five-loop cells
+below are measured on the same evidence, not a new
+one. (One caveat: the harness's quiet scenario starts
+at step 40, so its one-loop cell is degenerate — the
+quiet lands on the walk's final step — and it is left
+out of the table; the v0.88.0 one-loop quiet rows are
+the quiet-from-step-20 ones.)
+
+Measured behaviour (simulator, 2 dB RSSI noise, beacon D,
+seeds 1–100 in-sample and 101–200 out of sample; each
+cell is in-sample/out-of-sample):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 8/8 | 24/26 | 24/26 | 24/26 |
+| slow sag 0.12/hr, D `battery-sag` | 0/0 | 1/3 | 4/2 | 8/5 |
+| quiet from step 40, D `battery-sag` (fake) | 6/8 | 3/1 | 1/0 | 1/0 |
+| quiet from step 40, D end alarm | 91/83 | 94/82 | 80/83 | 85/87 |
+| steady -8 dB offset, D `moved` | 22/36 | 45/36 | 40/46 | 39/52 |
+| moved 7 m, D `moved` | 72/65 | 60/65 | 64/57 | 64/63 |
+| 5 dB extra noise, D `noisy` | 98/98 | 98/98 | 95/98 | 98/98 |
+| healthy walk, D `healthy` | 80/66 | 81/75 | 74/77 | 72/72 |
+
+The answer is a measured negative, on both counts it
+could have gone the other way. At the canonical
+0.3-per-hour rate, longer walks cannot help at all: the
+beacon's level hits the 0.05 cutoff after about 95
+steps, so on four and five loops D goes dark part-way
+through and the later loops add no D evidence whatever
+— the verdict distribution on four and five loops is
+byte-identical to three loops (noisy 52, `battery-sag`
+24, uncertain 14, healthy 10 in-sample), not merely
+close to it. The three-loop 24 is already the verdict
+for a sag that ends in a dead beacon. And at 0.12 per
+hour — slow enough that D is still heard at the end of
+five loops, level 0.20, so the walk is genuinely longer
+evidence — the sag climbs only 0, 1, 4, 8 in-sample
+(0, 3, 2, 5 out of sample) across two to five loops,
+while `noisy` takes 67 to 81 seeds: the slower decline
+is spread thinner than the noise the dying battery adds
+as it drains, so the walk reads as a noisy beacon, not
+a draining one. Longer walks do not trade fake sags
+one-for-one either: the quiet step's fake sag falls to
+1 (0) on four and five loops, the steady offset never
+reads `battery-sag` on any loop count, and a healthy
+walk never does — the cost of the longer walk is
+elsewhere. The quiet and steady-offset end alarms fall
+from 94 (82) on three loops to 80–85 (83–87) on four
+and five, the healthy walk reads `healthy` a little
+less often (81 (75) down to 72 (72)), and the re-test
+restarts keep climbing with the walk — a median 2–3 on
+the four- and five-loop quiet walk against 1 on three
+loops — so the extra loops buy more restarts, not more
+decline evidence. One more honest limit: the fake-sag
+tally the v0.88.0 notes reported for the steady-offset
+walk (B reading `battery-sag` on 7 (6) seeds) does not
+reproduce on this path — the harness and an
+independent re-run of the old scripts both find zero
+fake sags there, and the fake sag that does show up is
+A reading `battery-sag` on 10 (13) slow-sag seeds on
+four loops, 4 (7) on five.
+
+No detector change ships with this measurement, because
+none is supported by it: the detector already uses
+whatever walk it is given, and the walk that would
+recover the sag does not exist at the rate that makes
+the sag visible — a faster drain dies before the extra
+loops, a slower drain thins below the noise. The next
+item is still the one the v0.88.0 notes left: let a slow
+decline survive a restart, so the evidence is not cut
+every time the reference changes hands.
