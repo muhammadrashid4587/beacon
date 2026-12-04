@@ -818,8 +818,8 @@ alarm state at the end of the track — and marks every beacon
 still alarming with a red ring and a red "!" badge, plus a
 label with its rolling mean residual in dB and the drift
 classification verdict when the monitor gave one, e.g. `ALARM
-+8.5 dB · uncertain`. The legend carries the same state in one
-line, `Drift alarms at end of track: A +8.5 dB (uncertain)`,
++13.2 dB · moved`. The legend carries the same state in one
+line, `Drift alarms at end of track: A +13.2 dB (moved)`,
 or `none` when nothing alarms. The marking composes with the
 planner-aware overlay: a beacon carries its forecast horizon
 on one line and its drift alarm on the next, and the legend
@@ -838,19 +838,20 @@ track recorded without a drift monitor carries empty alarms,
 so nothing is marked — an unmarked beacon means no alarm was
 recorded, not that the beacon is healthy. And the badge marks
 what the monitor recorded, not a ground-truth diagnosis: the
-monitor's reference is the track's own estimate, so a beacon
-8 dB too quiet can alarm on the wrong beacon, and the verdict
-on the label is the same hint the classifier gives, not a
-verdict on the hardware.
+monitor's reference is the track's own estimate with its worst
+beacon left out, so the badge names the beacon that disagrees
+with the consensus of the others, and the verdict on the label
+is the same hint the classifier gives, not a verdict on the
+hardware.
 
 Measured behaviour: on the default ward walk, seed 7, with
 beacon A reading 12 dB too loud, the overlay badges A only —
-`ALARM +8.5 dB · uncertain`, summary `A +8.5 dB (uncertain)`
+`ALARM +13.2 dB · moved`, summary `A +13.2 dB (moved)`
 — the same alarm and verdict the export carries on the last
-row. Seeds 1 and 3 badge A only too, at +8.4 dB and +8.0 dB;
-the verdict differs by seed (`moved` on seed 1, `uncertain`
-on seeds 3 and 7), because the classifier's verdict is a
-hint from the same self-referenced monitor, and the overlay
+row. Seeds 1 and 3 badge A only too, at +14.1 dB and +12.7 dB;
+the verdict differs by seed (`noisy` on seed 1, `moved` on
+seeds 3 and 7), because the classifier's verdict is a hint
+from the same consensus-referenced monitor, and the overlay
 carries it as recorded.
 
 ## Drift alarms on the live-track replay
@@ -862,14 +863,14 @@ reads the drift alarms and classifications off each plotted
 row and marks the beacons alarming on that row with the same
 red ring and red "!" badge, plus the same label — its rolling
 mean residual in dB and the drift classification verdict when
-the monitor gave one, e.g. `ALARM +8.5 dB · uncertain` — but
+the monitor gave one, e.g. `ALARM +13.2 dB · moved` — but
 the marking for a frame is visible only while that frame is
 current, so the badge animates with the replay: a beacon that
 alarmed mid-track and cleared is badged while it was alarming
 and unmarked once it cleared, and a beacon that only starts
 alarming late appears part-way through. The legend carries the
 alarm history in one line, e.g. `Drift alarms during replay: A
-+8.5 dB (uncertain), frames 4–39`, with each beacon's frame
++13.2 dB (moved), frames 4–39`, with each beacon's frame
 range and the residual and verdict at its last alarming frame
 — or `none` when nothing alarms on any frame. The marking
 composes with the replay's coverage heatmap, and the legend
@@ -889,9 +890,10 @@ without a drift monitor marks nothing — an unmarked beacon
 means no alarm was recorded, not that the beacon is healthy —
 and the badge marks what the monitor recorded, not a
 ground-truth diagnosis: the monitor's reference is the
-track's own estimate, so a beacon 8 dB too quiet can alarm
-on the wrong beacon, and the verdict on the label is the same
-hint the classifier gives, not a verdict on the hardware.
+track's own estimate with its worst beacon left out, so the
+alarm names the beacon that disagrees with the consensus of
+the others, and the verdict on the label is the same hint the
+classifier gives, not a verdict on the hardware.
 What the per-frame marking adds over the end-of-track badge
 is the history: a beacon that alarmed and cleared is no
 longer invisible, so a flicker that the static overlay never
@@ -901,17 +903,16 @@ showed now plays back as a badge that appears and disappears
 Measured behaviour: on the default ward walk with beacon A
 reading 12 dB too loud, the replay badges A on frames 4–39
 — the first alarm is frame 4, as soon as the monitor has its
-5 readings, at +9.2 dB on seed 7 (+9.8 dB seed 1, +9.7 dB
-seed 3) — and the summary reads `A +8.5 dB (uncertain),
-frames 4–39` on seed 7 (+8.4 dB `moved` seed 1, +8.0 dB
-`uncertain` seed 3), the same final alarm and verdict the
-overlay carries, since both read the same last row. On seed 7
-the replay also badges C on frames 25–33, at +5.0 to +5.1 dB
-with verdict `moved` — the flicker the live track's own
-notes record ("C flickers into alarm briefly mid-walk and
-clears on its own") — which the end-of-track badge never
-showed, since C is quiet again by the last row. Seeds 1 and 3
-badge A only.
+5 readings, at +11.4 dB on seed 7 (+13.2 dB seed 1, +12.4 dB
+seed 3) — and the summary reads `A +13.2 dB (moved),
+frames 4–39` on seed 7 (+14.1 dB `noisy` seed 1, +12.7 dB
+`moved` seed 3), the same final alarm and verdict the
+overlay carries, since both read the same last row. The C
+flicker the old live-position reference showed on seed 7 —
+C badged on frames 25–33 at +5.0 to +5.1 dB, `moved` — is
+gone: the consensus reference leaves loud A out of the fit,
+so the dragged estimate no longer blames C, and seeds 1 and
+3 badge A only, as they did before.
 
 Under the replay, a drift-alarm timeline strip shows the same
 history as coloured segments — one row per beacon that alarmed,
@@ -935,11 +936,11 @@ a missing strip. `python3 -m beacon.cli --map-overlay
 ward-a-track.json --map-output ward-a-track-replay.svg
 --map-replay --map-drift` renders it (v0.41.0). Measured
 behaviour: on the default ward walk with beacon A reading 12 dB
-too loud, the strip shows A 4–39 and C 25–33 on seed 7 — A
-amber for frames 4–6, where the monitor calls it moved, then
-grey for 7–39, where it calls it uncertain, and C amber
-throughout, matching the per-frame badges exactly; seeds 1 and
-3 show A only.
+too loud, the strip shows A 4–39 on seed 7 and no C — A
+purple for frames 4–7, where the monitor calls it noisy, then
+amber for 8–23, grey for 24–28, and amber again for
+29–39, where it calls it moved, matching the per-frame badges
+exactly; seeds 1 and 3 show A only.
 
 ## Per-frame forecast check on the live-track replay
 
@@ -964,9 +965,10 @@ forecast predicted the drift that actually followed:
 - `not observed` — no later frame alarms on it: the forecast
   has not been borne out within this track. A short track
   cannot confirm a forecast hours away, and a due forecast the
-  monitor never catches is the self-referenced monitor's known
-  miss — a quiet beacon drags the estimate with it and alarms
-  on the wrong beacon, or never alarms at all.
+  monitor never catches is the consensus reference's known
+  miss — a beacon that goes quiet halfway through a short walk
+  leaves the monitor one window of readings, and the alarm
+  lands on it on only about 6 in 10 such walks.
 - `pending` — the forecast was only active on the last frame,
   so there is no later frame to check against.
 
@@ -991,10 +993,7 @@ compares the forecast's timing against the alarms the monitor
 recorded, not against a ground-truth diagnosis — a beacon
 alarming early for a power offset contradicts a battery
 forecast for the wrong reason in the same way it alarms on
-the right beacon for the wrong cause, and the monitor's
-reference is the track's own estimate, so a beacon reading
-too quiet can alarm on the wrong beacon and confirm or
-contradict the wrong beacon's forecast. The check says
+the right beacon for the wrong cause. The check says
 whether the drift arrived when the forecast said it would,
 not why it arrived.
 
@@ -1003,9 +1002,11 @@ Measured behaviour (v0.42.0): on the default ward walk, seed
 A=0.2, B=0.9, C=0.9, D=0.9 — A due 3 dB loss now, the rest due
 2 dB noise in 11.3 h — the replay marks all four beacons on
 every frame and checks A `confirmed, alarm from frame 4`,
-C `contradicted, alarm from frame 25` (its 11.3 h forecast
-against an alarm 25 seconds in), and B and D `not observed in
-this track`.
+and B, C and D `not observed in this track`. C used to read
+`contradicted, alarm from frame 25` — its 11.3 h forecast
+against a flicker alarm 25 seconds in — but the consensus
+reference no longer blames C, so the contradicted outcome no
+longer appears on this walk.
 
 ## Replay of multi-device tracks
 
@@ -1054,13 +1055,13 @@ Measured behaviour (v0.43.0): two simulated walks through one
 reading 12 dB too loud, tag-2 the reverse walk, seed 11,
 healthy — with the plan's levels A=0.2, B=0.9, C=0.9, D=0.9:
 the replay draws two dots, two trails, 80 ellipses and 80
-timestamp labels; tag-1 alarms on A frames 4–39 (moved, then
-uncertain) and C flickers frames 25–33 (moved), tag-2 alarms
-on nothing; tag-1's forecast checks read A `confirmed, alarm
-from frame 4`, C `contradicted, alarm from frame 25`, B and D
-`not observed in this track`, while tag-2 — carrying the same
-forecasts, due on the same beacons — reads all four `not
-observed in this track`.
+timestamp labels; tag-1 alarms on A frames 4–39 (noisy,
+then moved, uncertain, moved again) and C never alarms,
+tag-2 alarms on nothing; tag-1's forecast checks read A
+`confirmed, alarm from frame 4`, and B, C and D `not observed
+in this track`, while tag-2 — carrying the same forecasts,
+due on the same beacons — reads all four `not observed in
+this track`.
 
 ## Planner forecast flags on the live track
 
@@ -1182,10 +1183,12 @@ going bad — but it needs a position to compare each beacon's
 RSSI against, and a live tracker has no ground truth: the only
 position it has is its own estimate. `LiveTracker` takes an
 optional `DriftMonitor` and feeds it each located step's fresh
-readings together with the live position just computed, so the
-position carries the beacons currently alarming — each with its
-rolling mean RSSI residual in dB and how many readings are in
-its window — plus a plain-language alert per alarming beacon:
+readings together with a consensus reference position — the
+position the other beacons agree on, with the most disagreeing
+beacon left out — so the position carries the beacons
+currently alarming — each with its rolling mean RSSI residual
+in dB and how many readings are in its window — plus a
+plain-language alert per alarming beacon:
 
 ```python
 from beacon import Beacon, DriftMonitor, LiveTracker, PositioningEngine
@@ -1203,11 +1206,20 @@ The monitor is only fed on steps that locate — a step too thin
 to produce a position has no reference to check against — and
 only with the beacons heard in that reading that sit on the
 track's current floor, since a beacon heard through a slab
-would read as drift. The alarms ride on a null line too, so a
-dashboard sees a beacon going bad even on a step that could
-not be located, and `reset()` clears the monitor along with the
-track, so a new device starts with a clean window. The alert
-states only what the alarm establishes — `A: RSSI +8.5 dB off
+would read as drift. The reference is fitted once per beacon
+with that beacon left out, scored by how well the remaining
+beacons agree with the fit, and chosen on a rolling 20-step
+tally that only changes exclusion when a challenger fits a
+third better, so the reference does not flip-flop between
+beacons on a healthy walk; with fewer than four beacons heard
+on the floor no exclusion leaves three to fit from, so the
+live position itself is the reference there. The alarms ride
+on a null line too, so a dashboard sees a beacon going bad
+even on a step that could not be located, and `reset()`
+clears the monitor along with the track — and the reference's
+exclusion tally with it — so a new device starts with a clean
+window and no opinion about which beacon disagrees. The alert
+states only what the alarm establishes — `A: RSSI +13.2 dB off
 calibration` — and the classification verdict is deliberately
 not in it: with the track's own estimate as the reference the
 verdict is a hint, not a diagnosis, so it stays available
@@ -1223,47 +1235,74 @@ python3 -m beacon.tracking --demo --drift --drift-beacon A:12
 python3 -m beacon.tracking --drift < readings.jsonl
 ```
 
-The reference is the track's own estimate, not ground truth,
-so the monitor is a consistency check on the live track — each
-beacon checked against the position the consensus of the
-beacons produced — and the measured behaviour shows both sides
-of that. A beacon reading too loud is caught: it alarms on the
-right beacon, because the estimate is only pulled part-way
-towards it. A beacon reading too quiet is not: the quiet beacon
-drags the estimate with it, the distance inversion blows the
-track up, and the monitor blames a healthy beacon. A slow sag
-and a move never alarm at all through the live track — their
-residuals stay under the threshold against the dragged
-estimate — even though the same monitor fed a reference
-position classifies both. The reliable per-beacon verdict still
-comes from feeding the monitor a reference position (a
-reference tag at a known spot), as `DriftMonitor` documents;
-the live-track flags say the track is inconsistent and name
-the prime suspect, nothing more.
+The reference is the track's own estimate with its worst beacon
+left out, not ground truth, so the monitor is a consistency
+check on the live track — each beacon checked against the
+position the consensus of the others produced — and the
+measured behaviour shows both sides of that. A beacon reading
+too loud is caught: it alarms on the right beacon at close to
+its full offset, because the reference never includes it. A
+beacon reading too quiet is caught too: the reference leaves
+it out, so its residual stays at full size instead of being
+absorbed into the estimate, and the alarm lands on it — the
+old miss, where the dragged estimate blamed a healthy beacon
+instead, is repaired. What the live track still cannot do is
+a slow sag: the sag's decline is too slow for one window to
+see, so it almost never alarms through the live track (0 of
+100 seeds in-sample, 1 out of sample) even though the same
+monitor fed a reference position classifies it. A
+move alarms now, on about 7 in 10 walks, because the
+reference exposes its position-dependent residual pattern.
+The reliable per-beacon verdict still comes from feeding the
+monitor a reference position (a reference tag at a known
+spot), as `DriftMonitor` documents; the live-track flags say
+the track is inconsistent and name the beacon that disagrees
+with the consensus, and the verdict stays a hint, not a
+diagnosis — the reference is a raw three-beacon fit, so a
+steady offset's residuals spread wider than against the
+filtered live estimate and the classifier may call it `noisy`
+instead of `uncertain`.
 
 Measured behaviour (simulator, 2 dB RSSI noise, default ward
 walk, seeds 1, 3, 7 — the alarms below are the final state
 after the 40-step walk):
 
-- Healthy walk: no alarms on any seed. Seed 11 classifies D
-  `noisy` with no alarm — a false verdict, not a false alarm.
+- Healthy walk: no alarms on any seed. Seed 11 classifies A
+  `noisy` and D `uncertain` with no alarm — false verdicts,
+  not false alarms: the reference is a raw three-beacon fit,
+  so healthy residuals spread wider than against the
+  filtered live estimate.
 - A reading 12 dB too loud alarms on A from step 4 — as soon
   as the monitor has its 5 readings — at a rolling mean of
-  +8.0 to +8.5 dB, attenuated from +12 dB because the estimate
-  is pulled towards the loud beacon, and only A alarms at the
-  end of the walk. On seed 7 C flickers into alarm briefly
-  mid-walk and clears on its own.
-- A reading 6 dB too loud never alarms at the end of the walk:
-  the pull attenuates the mean below the 5 dB threshold (on
-  seed 1 it flickers into alarm for a step, then clears).
+  +11.4 to +13.2 dB at the first alarm (+12.7 to +14.1 dB at
+  the end of the walk), close to the full offset because the
+  reference never includes A, and only A alarms at the end.
+  The C flicker the old reference showed on seed 7 is gone.
+- A reading 6 dB too loud alarms on A on every seed, at
+  +6.7 to +8.1 dB — where the old reference attenuated it under
+  the threshold and missed it. A reading 2 dB too loud alarms
+  on only 2 of 100 seeds in each sample: the miss is the
+  threshold itself now, not the drag — the residual sits just
+  under it, and the noise occasionally pushes it over.
 - C reading 8 dB too quiet — the battery-sag direction —
-  alarms on D, not on C, at +5.3 to +7.6 dB, while B flickers
-  into alarm early on and clears. The track's mean error in
-  that scenario is 11–59 m, so the track is already broken by
-  the time the alarm fires.
+  alarms on C, not on a healthy beacon, at -6.9 to -8.1 dB,
+  which the classifier calls `uncertain` while the other
+  three stay healthy. On 100-seed sweeps D 8 dB too quiet
+  alarms on D on 87 seeds in-sample and 88 out of sample,
+  and on no other beacon on any seed; D 12 dB too quiet
+  alarms on D on 100 of 100, and D 12 dB too loud the same.
+  A beacon that goes 8 dB quiet halfway through the walk
+  alarms on D on 60 of 100 seeds in-sample (61 out of
+  sample) — one window of readings is all the monitor gets.
+  The track's mean error in the quiet-beacon scenario is
+  11–59 m, so the track is already broken by the time the
+  alarm fires — the fix is the alarm's identity, not the track.
 - A beacon draining at 0.3 per hour over two loops never
-  alarms and classifies `noisy`, not `battery-sag`. A beacon
-  moved 7 m never alarms either, and classifies `noisy`.
+  alarms (0 of 100 seeds in-sample, 1 out of sample) and
+  classifies `noisy` on most seeds, `battery-sag` on about a
+  fifth. A beacon moved 7 m alarms on D on 68 of 100 seeds
+  in-sample (70 out of sample) and classifies `noisy` on
+  most seeds, `moved` on about one in seven.
 
 ## Drift flags on multi-device tracks
 
@@ -1315,11 +1354,13 @@ python3 -m beacon.multi_device --drift < readings.jsonl
 ```
 
 The same honest limit as the single-device track applies per
-device: the reference is each track's own estimate, not ground
-truth, so a beacon reading too quiet can drag the estimate
-with it and alarm on the wrong beacon — the alarm says that
-device's track is inconsistent and names the prime suspect,
-nothing more.
+device: the reference is each track's own estimate with its
+worst beacon left out, not ground truth, so the alarm says
+that device's track is inconsistent and names the beacon
+that disagrees with the consensus of the others, and the
+verdict stays a hint, not a diagnosis — the reference is
+a raw three-beacon fit, so a steady offset may read `noisy`
+instead of `uncertain`.
 
 Measured behaviour (simulator, 2 dB RSSI noise, default ward
 walk, seeds 1, 3, 7 — the alarms below are the final state
@@ -1327,13 +1368,13 @@ after each device's 40-step walk):
 
 - Healthy walks: no alarms on either device, on any seed.
 - A reading 12 dB too loud on tag-1's walk only alarms on A
-  for tag-1 at a rolling mean of +8.0 to +8.5 dB, while tag-2
-  stays quiet — the monitors are separate, so tag-2's healthy
-  readings never dilute tag-1's alarm. The same offset on
-  both devices' walks alarms on A for both.
-- C reading 8 dB too quiet on tag-1's walk alarms on D, not
-  on C, at +5.3 to +7.6 dB, while tag-2 stays quiet — the
-  mis-alarm is per device, not shared across them.
+  for tag-1 at a rolling mean of +12.7 to +14.1 dB, while
+  tag-2 stays quiet — the monitors are separate, so tag-2's
+  healthy readings never dilute tag-1's alarm. The same
+  offset on both devices' walks alarms on A for both.
+- C reading 8 dB too quiet on tag-1's walk alarms on C, not
+  on a healthy beacon, at -6.9 to -8.1 dB, while tag-2 stays
+  quiet — the alarm is per device, not shared across them.
 - Resetting tag-1 after both devices alarm clears only
   tag-1's monitor; tag-2 keeps alarming.
 
@@ -5890,3 +5931,154 @@ quadrupled loop walked twice, seeds 1–100 in-sample and
 
 The roadmap grows as new needs surface — the second pass
 of the dense walk is the latest addition.
+
+## The live-track monitor's reference
+
+The v0.82.0 notes left two threads: the single-loop slow sag,
+still the weakest cell, and the live-track monitor's known miss
+— a quiet beacon drags the estimate and alarms on the wrong
+beacon. v0.83.0 takes the measurement on both, and ships the
+second. The slow sag on one loop reads `battery-sag` on 2 of
+100 seeds in-sample and 4 out of sample, against 99 and 98 on
+the twice-walked dense loop: a 0.3-per-hour sag loses barely 1
+dB over a single 40-step loop at 120 s steps, against 2 dB of
+noise, so the signal is below the noise and no gate can find
+it — the fix is a longer walk, not a sharper threshold, and
+the sag stays the weakest cell until the walk gets longer.
+
+The live-track miss is real and large. With beacon D reading
+8 dB too quiet, the monitor fed the track's own estimate alarms
+on D at the end of the walk on only 6 of 100 seeds in-sample,
+while A alarms on 10, B on 10 and C on 18 — the alarm fires
+more often on a healthy beacon than on the bad one — and over
+the whole walk A alarms on 99 seeds and C on 100, against 21
+for D. Fed a reference position instead, the same monitor
+alarms on D on 100 of 100 and on nobody else, so the miss is
+the reference, not the monitor: the quiet beacon drags the
+estimate with it, its own residual shrinks, and the healthy
+beacons' residuals inflate until the alarm lands on them. A
+beacon 12 dB too quiet is worse: all four beacons alarm at the
+end on 91 to 100 seeds, so the alarm says the track is
+inconsistent and nothing about which beacon is bad.
+
+What ships is a consensus reference. Each step, the tracker
+fits the position once per beacon with that beacon left out and
+scores each fit by the sum of the remaining beacons' |residuals|
+against it — a fit that leaves the disagreeing beacon out fits
+the rest well, while a fit that keeps it in has to compromise
+between its reading and theirs — and feeds the monitor the best
+fit, so the disagreeing beacon's residual stays at its full
+size. The scores accumulate in a rolling 20-step tally per
+exclusion, the same 20 readings as the monitor's own window, so
+the reference is chosen on the same evidence the alarm reads,
+and the exclusion only changes when a challenger fits a third
+better (mean score below 0.67 of the incumbent's), so one noisy
+step cannot flip the reference. The scores are compared as
+means, so a beacon heard less often is not favoured for having
+a shorter tally. With fewer than four beacons heard on the
+floor no exclusion leaves three to fit from, so the live
+position itself is the reference there, and `reset()` clears
+the tally with the monitor. A multi-device track gets the fix
+for free: each device's tracker keeps its own tally.
+
+Measured behaviour (v0.83.0): 2 dB RSSI noise, beacon D, the
+default 40-step ward walk, seeds 1–100 in-sample and 101–200
+out of sample —
+
+| scenario | consensus reference | live-position reference |
+|---|---|---|
+| D 8 dB too quiet | `D` alarms at end 87/88, no other beacon on any seed | `D` 6, `A` 10, `B` 10, `C` 18 (in-sample) |
+| D 12 dB too quiet | `D` 100/100, no other beacon | all four 91–100 |
+| D 12 dB too loud | `D` 100/100 | `D` 100 |
+| D 8 dB too quiet from step 20 | `D` 60/61 | `D` 2 |
+| healthy | no end alarms 100/100 | no end alarms 100/100 |
+
+The loud beacon reads at close to its full offset now — A 12 dB
+too loud alarms at +11.4 to +13.2 dB at the first alarm and
++12.7 to +14.1 dB at the end, against +8.0 to +8.5 dB before —
+and a beacon 6 dB too loud, which the old reference attenuated
+under the threshold and missed entirely, now alarms on every
+seed at +6.7 to +8.1 dB. A beacon 2 dB too loud alarms on
+only 2 of 100 seeds in each sample: the miss is the threshold
+itself now, not the drag — the residual sits just under it,
+and the noise occasionally pushes it over. A
+moved beacon alarms through the live track now too — D moved
+7 m over two loops alarms on D on 68 of 100 seeds in-sample
+(70 out of sample), where it never alarmed before — while a
+slow sag still never alarms (0 in-sample, 1 out of sample),
+because its decline is too slow for one window to see.
+
+Four repairs were measured and rejected alongside the shipped
+one, on the same sweeps:
+
+- Leave-one-out residuals — each beacon's residual measured
+  against the fit that leaves that beacon out — reads D 8 dB
+  too quiet on 87 seeds at the end, the same as the shipped
+  reference, but alarms on A on 47 and C on 60 at the end:
+  a healthy beacon's leave-one-out fit still includes the
+  bad beacon, and a three-beacon fit gives its error more
+  leverage, so the healthy beacons' residuals inflate further
+  instead of less. It also reads a healthy beacon `noisy` on
+  86 of 100 seeds, because a residual against a fit that
+  excludes the beacon itself spreads wider than one against
+  a fit that includes it. Leaving one beacon out repairs the
+  bad beacon's residual and breaks the healthy ones'.
+- A per-step consensus — the best exclusion chosen fresh each
+  step, with no tally — reads D 8 dB too quiet on only 2
+  seeds at the end. Near a corner the bad beacon is the
+  nearest one, the far beacons barely constrain the fit, and
+  a three-beacon fit that keeps the bad beacon can sit within
+  the noise of all three readings, so the pick flips to the
+  wrong exclusion late in the walk and D's rolling mean falls
+  back under the threshold. One step's geometry cannot tell
+  a bad beacon from a lucky fit; twenty steps can.
+- A filtered consensus — one shadow engine per exclusion,
+  each with its own Kalman filter, so the reference is a
+  smoothed three-beacon fit — reads D 8 dB too quiet on 82
+  seeds at the end, against 87 for the raw fit, and leaves
+  one A end-alarm where the raw fit leaves none. Its verdicts
+  are better (a steady offset reads `uncertain` on 38 seeds
+  against 9 for the raw fit), but the alarm — the thing the
+  miss is about — is worse, and it needs four shadow engines
+  with filter state to reset on every floor change and
+  `reset()`. The verdict is a hint; the alarm is the feature.
+- A 20-step warm-up — the live position as the reference
+  until the tally fills — reads D 8 dB too quiet on 87 seeds
+  at the end, the same as the shipped reference, but the
+  verdicts get worse: the first 20 residuals, read against
+  the dragged estimate, show D's residual dropping from near
+  zero to -8 dB when the reference switches, which reads as a
+  decline, so the steady offset reads `battery-sag` on 40
+  seeds. Switching references mid-walk writes a fake sag
+  into the history.
+
+The switch margin was measured too, on the same sweeps. A
+challenger that must fit a third better (0.67) reads the
+mid-walk quiet beacon on 60 seeds, against 47 at a half
+(0.5) and 30 at a third (0.33): a stricter margin keeps the
+pick on a wrong early exclusion longer, and a walk that ends
+twenty steps after the failure has no time to recover. The
+looser margins cost a few healthy-walk verdicts — D reads
+`healthy` on 75 seeds at 0.67 against 79 at 0.5 — but the
+verdict is a hint and the mid-walk alarm is the feature, so
+the margin stays at the value that catches the failure.
+
+The honest limits stand as the measurements left them. The
+reference settles over the first twenty steps, and while the
+tally is still filling the exclusion is unsettled: on a D
+8 dB too quiet walk A — the beacon opposite the quiet one —
+alarms from frame 4 for the first dozen frames on most seeds
+(frames 4–19 on seed 1, 4–15 on seed 3, a single frame 4 on
+seed 11) and clears once the tally settles on D, which first
+alarms on frame 14 to 22. The end state is what the overlay
+and the export carry, and it is right; the early frames still
+flicker on the wrong beacon, the same class of flicker the
+replay used to show for C. The verdicts pay for the raw
+three-beacon reference as well: a steady -8 dB offset reads
+`noisy` on about two thirds of seeds instead of `uncertain`,
+because the reference's own position error spreads the
+residuals past the noisy gate, and a healthy walk classifies
+a beacon `noisy` or `moved` on about a quarter of seeds with
+no alarm — false verdicts, not false alarms. The roadmap grows
+as new needs surface — the consensus reference is the latest
+addition.

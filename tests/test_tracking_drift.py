@@ -1,16 +1,20 @@
 """Tests for drift flags on the live track (beacon 0.33.0).
 
 ``LiveTracker`` takes an optional ``DriftMonitor`` and feeds it each
-located step's fresh readings together with the live position just
-computed, so the position carries the beacons currently alarming
-plus a plain-language alert per alarming beacon.
+located step's fresh readings together with a consensus reference
+position — the position the other beacons agree on, with the most
+disagreeing beacon left out — so the position carries the beacons
+currently alarming plus a plain-language alert per alarming beacon.
 
-The reference is the track's own estimate, not ground truth, and
-the tests assert the measured consequences of that, including the
-ones that are limits rather than features: a beacon reading too
-loud alarms on the right beacon, a beacon reading too quiet can
-alarm on the wrong one (the estimate is dragged with it), and a
-drift under the alarm threshold is missed entirely.
+The reference is the track's own estimate with its worst beacon
+excluded, not ground truth, and the tests assert the measured
+consequences of that, including the ones that are limits rather
+than features: a beacon reading too loud alarms on the right
+beacon at close to its full offset, a beacon reading too quiet
+alarms on the right beacon too — the consensus reference is what
+repairs the old miss, where the dragged estimate blamed a healthy
+beacon instead — and a drift under the alarm threshold is missed
+entirely.
 """
 
 import io
@@ -92,9 +96,14 @@ class LiveTrackerDriftTest(unittest.TestCase):
                     self.assertEqual(position.drift_alarms, ())
 
     def test_loud_beacon_alarms_on_the_right_beacon(self):
-        # A reads 12 dB too loud: the estimate is pulled towards
-        # it, so the rolling mean is attenuated to about +8 dB —
-        # still past the 5 dB threshold, and only A alarms.
+        # A reads 12 dB too loud: the consensus reference leaves
+        # A out of the fit, so its residual is not attenuated by
+        # the pull on the estimate the way it was against the live
+        # position — it reads near the full +12 dB, and only A
+        # alarms. Seeds 1, 3, 7 read +14.1, +12.7 and +13.2 dB:
+        # the fit the reference comes from is a raw three-beacon
+        # fit, so its own position error moves the mean a little
+        # past the offset on some seeds.
         for seed in (1, 3, 7):
             tracker, positions = _run(_walk(
                 seed, lambda s: s["rssi"].__setitem__(
@@ -102,8 +111,8 @@ class LiveTrackerDriftTest(unittest.TestCase):
             alarms = tracker.drift_alarms
             self.assertEqual([a.id for a in alarms], ["A"],
                              f"seed {seed}")
-            self.assertGreater(alarms[0].mean_residual_db, 5.0)
-            self.assertLess(alarms[0].mean_residual_db, 12.0)
+            self.assertGreater(alarms[0].mean_residual_db, 12.0)
+            self.assertLess(alarms[0].mean_residual_db, 15.0)
             self.assertEqual(alarms[0].samples, 20)
             last = positions[-1]
             self.assertEqual(last.drift_alarms, alarms)
@@ -121,32 +130,149 @@ class LiveTrackerDriftTest(unittest.TestCase):
             self.assertEqual(tracker.drift_alerts, last.drift_alerts)
 
     def test_loud_beacon_below_threshold_is_missed(self):
-        # A reads 6 dB too loud — past the drift in the world, but
-        # the estimate is pulled towards it, so the rolling mean
-        # stays under the 5 dB threshold and nothing alarms. The
-        # self-referenced monitor is less sensitive than the
-        # monitor fed a reference position.
-        tracker, _ = _run(_walk(
-            7, lambda s: s["rssi"].__setitem__(
-                "A", s["rssi"]["A"] + 6.0)))
-        self.assertEqual(tracker.drift_alarms, ())
+        # A reads 2 dB too loud — a real drift, but under the 5 dB
+        # alarm threshold, so nothing alarms on these seeds. The
+        # consensus reference no longer attenuates the residual,
+        # so the miss is the threshold itself now, not the drag:
+        # the rolling mean reads +1.0 to +4.7 dB across seeds 1,
+        # 3, 7, 11 and 13, all under the threshold — though on
+        # 100-seed sweeps the noise pushes it over on 2 seeds in
+        # each sample, so the miss is a near-threshold one, not
+        # a clean one.
+        for seed in (1, 3, 7, 11, 13):
+            tracker, _ = _run(_walk(
+                seed, lambda s: s["rssi"].__setitem__(
+                    "A", s["rssi"]["A"] + 2.0)))
+            self.assertEqual(tracker.drift_alarms, (),
+                             f"seed {seed}")
 
-    def test_quiet_beacon_can_alarm_on_the_wrong_beacon(self):
-        # C reads 8 dB too quiet — the battery-sag direction — and
-        # the estimate diverges towards it, so the monitor alarms
-        # on D, not on C. This is the documented limit of feeding
-        # the monitor the track's own estimate: the alarm says the
-        # track is inconsistent, but the beacon it names is the
-        # prime suspect, not a proven culprit. A monitor fed a
-        # reference position alarms on C here.
+    def test_loud_beacon_just_above_threshold_alarms(self):
+        # A reads 6 dB too loud — just past the 5 dB threshold —
+        # and alarms on A on every seed: the consensus reference
+        # reads the offset at close to full size (seeds 1, 3, 7
+        # read +8.1, +6.7 and +7.2 dB), where the old
+        # self-referenced monitor attenuated it under the
+        # threshold and missed it entirely.
+        for seed in (1, 3, 7):
+            tracker, _ = _run(_walk(
+                seed, lambda s: s["rssi"].__setitem__(
+                    "A", s["rssi"]["A"] + 6.0)))
+            alarms = tracker.drift_alarms
+            self.assertEqual([a.id for a in alarms], ["A"],
+                             f"seed {seed}")
+            self.assertGreater(alarms[0].mean_residual_db, 5.0)
+            self.assertLess(alarms[0].mean_residual_db, 9.0)
+
+    def test_quiet_beacon_alarms_on_the_right_beacon(self):
+        # C reads 8 dB too quiet — the battery-sag direction.
+        # The consensus reference leaves the disagreeing beacon
+        # out of the fit, so the estimate is no longer dragged
+        # towards it and the monitor alarms on C itself, not on a
+        # healthy beacon: the old miss, where the same walk
+        # alarmed on D. Seeds 1, 3, 7 read -8.1, -7.5 and -6.9 dB
+        # on C, which the classifier calls uncertain — a steady
+        # offset, not a sag — while the other three stay healthy.
         for seed in (1, 3, 7):
             tracker, _ = _run(_walk(
                 seed, lambda s: s["rssi"].__setitem__(
                     "C", s["rssi"]["C"] - 8.0)))
             alarms = tracker.drift_alarms
-            self.assertTrue(alarms, f"seed {seed} raised no alarm")
-            self.assertNotIn("C", [a.id for a in alarms],
+            self.assertEqual([a.id for a in alarms], ["C"],
                              f"seed {seed}")
+            self.assertLess(alarms[0].mean_residual_db, -5.0)
+            self.assertGreater(alarms[0].mean_residual_db, -9.0)
+            verdicts = {c.id: c.verdict
+                        for c in tracker.drift_classifications()}
+            self.assertEqual(verdicts, {
+                "A": "healthy", "B": "healthy",
+                "C": "uncertain", "D": "healthy"})
+
+    def test_quiet_beacon_sweep_alarms_on_the_right_beacon(self):
+        # D reads 8 dB too quiet on 100-seed sweeps, in-sample
+        # and out of sample: the alarm lands on D on 87 and 88
+        # seeds, and on no other beacon on any seed. The seeds
+        # that miss read D healthy or uncertain — a quiet beacon
+        # whose residual sits near the threshold on that noise
+        # draw — never a wrong-beacon alarm.
+        for seeds in (range(1, 101), range(101, 201)):
+            end = {beacon_id: 0 for beacon_id in "ABCD"}
+            for seed in seeds:
+                tracker, _ = _run(_walk(
+                    seed, lambda s: s["rssi"].__setitem__(
+                        "D", s["rssi"]["D"] - 8.0)))
+                for alarm in tracker.drift_alarms:
+                    end[alarm.id] += 1
+            self.assertGreaterEqual(end["D"], 80,
+                                    f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertEqual({b: n for b, n in end.items()
+                              if b != "D" and n},
+                             {}, f"seeds {seeds.start}-{seeds.stop - 1}")
+
+    def test_quiet_beacon_mid_walk_sweep(self):
+        # D goes 8 dB quiet halfway through the walk (step 20 of
+        # 40): the consensus has one window of readings to work
+        # with, and still lands the alarm on D on 60 of 100 seeds
+        # in-sample (61 out of sample), against 2 under the old
+        # live-position reference. A handful of seeds alarm on A
+        # or C instead — the exclusion is still settling when the
+        # walk ends — but the miss rate is the short walk, not a
+        # wrong reference.
+        for seeds, floor in ((range(1, 101), 50),
+                             (range(101, 201), 50)):
+            end = {beacon_id: 0 for beacon_id in "ABCD"}
+            for seed in seeds:
+                steps = _walk(seed)
+                for step in steps[20:]:
+                    step["rssi"]["D"] -= 8.0
+                tracker, _ = _run(steps)
+                for alarm in tracker.drift_alarms:
+                    end[alarm.id] += 1
+            self.assertGreaterEqual(end["D"], floor,
+                                    f"seeds {seeds.start}-{seeds.stop - 1}")
+            self.assertLessEqual(sum(n for b, n in end.items()
+                                     if b != "D"), 10,
+                                 f"seeds {seeds.start}-{seeds.stop - 1}")
+
+    def test_fewer_than_four_beacons_falls_back(self):
+        # Only three beacons heard: no exclusion leaves three to
+        # fit from, so the reference is the live position itself
+        # — the old behaviour — and the monitor is still fed
+        # rather than skipped. A reads 12 dB too loud with D
+        # unheard throughout, and alarms on A, attenuated by the
+        # pull the way it was before the consensus reference.
+        steps = _walk(7)
+        for step in steps:
+            del step["rssi"]["D"]
+            step["rssi"]["A"] += 12.0
+        tracker, _ = _run(steps)
+        alarms = tracker.drift_alarms
+        self.assertEqual([a.id for a in alarms], ["A"])
+        self.assertGreater(alarms[0].mean_residual_db, 5.0)
+        self.assertLess(alarms[0].mean_residual_db, 12.0)
+
+    def test_reset_clears_the_consensus_state(self):
+        # A drifted walk picks D as the exclusion; resetting
+        # forgets the pick along with the monitor, so a second
+        # drifted walk after the reset alarms on D again instead
+        # of trusting a stale exclusion — and a healthy walk after
+        # the reset stays quiet.
+        tracker = LiveTracker(PositioningEngine(BEACONS),
+                              drift_monitor=DriftMonitor(BEACONS))
+
+        def feed(steps):
+            for i, step in enumerate(steps):
+                tracker.feed(step["rssi"], float(i))
+
+        feed(_walk(7, lambda s: s["rssi"].__setitem__(
+            "D", s["rssi"]["D"] - 8.0)))
+        self.assertEqual([a.id for a in tracker.drift_alarms], ["D"])
+        tracker.reset()
+        feed(_walk(7, lambda s: s["rssi"].__setitem__(
+            "D", s["rssi"]["D"] - 8.0)))
+        self.assertEqual([a.id for a in tracker.drift_alarms], ["D"])
+        tracker.reset()
+        feed(_walk(7))
+        self.assertEqual(tracker.drift_alarms, ())
 
     def test_alarm_appears_only_after_enough_readings(self):
         # A beacon needs 5 readings in its window before it can

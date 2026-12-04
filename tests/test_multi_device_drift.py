@@ -9,11 +9,14 @@ shared window would mix two devices' readings, so one tag's
 healthy readings would dilute another tag's alarm, and resetting
 one device would clear the monitor for every device.
 
-The reference is each track's own estimate, not ground truth, and
-the tests assert the measured consequences of that, including the
-ones that are limits rather than features: a beacon reading too
-loud alarms on the right beacon, a beacon reading too quiet can
-alarm on the wrong one (the estimate is dragged with it).
+The reference is each track's own estimate with its worst beacon
+excluded, not ground truth, and the tests assert the measured
+consequences of that, including the ones that are limits rather
+than features: a beacon reading too loud alarms on the right
+beacon at close to its full offset, and a beacon reading too
+quiet alarms on the right beacon too — the consensus reference
+is what repairs the old miss, where the dragged estimate blamed
+a healthy beacon instead.
 """
 
 import io
@@ -80,11 +83,13 @@ class MultiDeviceDriftTest(unittest.TestCase):
 
     def test_loud_beacon_alarms_on_the_right_beacon_only_there(self):
         # A reads 12 dB too loud on tag-1's walk only: tag-1
-        # alarms on A at a rolling mean of about +8 dB — attenuated
-        # because the estimate is pulled towards the loud beacon —
-        # while tag-2, walking a healthy ward, stays quiet. The
+        # alarms on A at a rolling mean near the full +12 dB —
+        # the consensus reference leaves A out of the fit, so its
+        # residual is not attenuated by the pull on the estimate
+        # — while tag-2, walking a healthy ward, stays quiet. The
         # monitors are separate: tag-2's healthy readings never
-        # dilute tag-1's alarm.
+        # dilute tag-1's alarm. Seeds 1, 3, 7 read +14.1, +12.7
+        # and +13.2 dB.
         for seed in (1, 3, 7):
             tracker = MultiDeviceTracker(
                 BEACONS, drift_monitor=DriftMonitor(BEACONS))
@@ -95,8 +100,8 @@ class MultiDeviceDriftTest(unittest.TestCase):
             alarms = tracker.drift_alarms("tag-1")
             self.assertEqual([a.id for a in alarms], ["A"],
                              f"seed {seed}")
-            self.assertGreater(alarms[0].mean_residual_db, 5.0)
-            self.assertLess(alarms[0].mean_residual_db, 12.0)
+            self.assertGreater(alarms[0].mean_residual_db, 12.0)
+            self.assertLess(alarms[0].mean_residual_db, 15.0)
             self.assertEqual(alarms[0].samples, 20)
             self.assertEqual(tracker.drift_alarms("tag-2"), (),
                              f"seed {seed}")
@@ -124,11 +129,13 @@ class MultiDeviceDriftTest(unittest.TestCase):
                 [a.id for a in tracker.drift_alarms(device_id)], ["A"],
                 device_id)
 
-    def test_quiet_beacon_can_alarm_on_the_wrong_beacon(self):
+    def test_quiet_beacon_alarms_on_the_right_beacon(self):
         # C reads 8 dB too quiet — the battery-sag direction — on
-        # tag-1's walk, and the estimate diverges towards it, so
-        # the monitor alarms on D, not on C: the same documented
-        # limit as the single-device track. Tag-2 stays quiet.
+        # tag-1's walk, and the consensus reference leaves the
+        # disagreeing beacon out of the fit, so the monitor
+        # alarms on C itself: the old miss, where the same walk
+        # alarmed on D. Tag-2 stays quiet. Seeds 1, 3, 7 read
+        # -8.1, -7.5 and -6.9 dB on C.
         for seed in (1, 3, 7):
             tracker = MultiDeviceTracker(
                 BEACONS, drift_monitor=DriftMonitor(BEACONS))
@@ -137,9 +144,10 @@ class MultiDeviceDriftTest(unittest.TestCase):
                     "C", s["rssi"]["C"] - 8.0)))
             _feed_walk(tracker, "tag-2", _walk(11))
             alarms = tracker.drift_alarms("tag-1")
-            self.assertTrue(alarms, f"seed {seed} raised no alarm")
-            self.assertNotIn("C", [a.id for a in alarms],
+            self.assertEqual([a.id for a in alarms], ["C"],
                              f"seed {seed}")
+            self.assertLess(alarms[0].mean_residual_db, -5.0)
+            self.assertGreater(alarms[0].mean_residual_db, -9.0)
             self.assertEqual(tracker.drift_alarms("tag-2"), ())
 
     def test_reset_clears_only_that_devices_monitor(self):

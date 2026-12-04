@@ -39,14 +39,16 @@ observation stream into a live track:
   start lying before it does.
 - With a ``DriftMonitor`` attached, each live position also
   carries the monitor's drift alarms — the beacons whose rolling
-  mean RSSI residual, measured against the track's own live
-  estimate, has crossed the 5 dB threshold — and a plain-language
-  alert per alarming beacon, so a beacon going bad mid-shift is
-  caught while the ward is running. The reference is the track's
-  own estimate, not ground truth, so the alarm names the beacon
-  that disagrees with the consensus of the others; a beacon
-  reading too quiet can drag the estimate with it and alarm on
-  the wrong beacon — see the README for the measured limits.
+  mean RSSI residual, measured against the consensus reference
+  (see ``LiveTracker``), has crossed the 5 dB threshold — and a
+  plain-language alert per alarming beacon, so a beacon going
+  bad mid-shift is caught while the ward is running. The
+  reference is the track's own estimate with the most
+  disagreeing beacon left out, not ground truth, so the alarm
+  names the beacon that disagrees with the consensus of the
+  others; a beacon reading too quiet no longer drags the
+  estimate with it, so it no longer alarms on the wrong
+  beacon — see the README for the measured limits.
 
 The stream format is JSON lines, one reading per line — the same
 shape a BLE scanner would emit, and easy to pipe from anything:
@@ -65,6 +67,7 @@ import json
 import math
 import statistics
 import sys
+from collections import deque
 from dataclasses import dataclass, replace
 
 from .battery import BatteryModel
@@ -72,6 +75,7 @@ from .beacon import Beacon
 from .deployment import DeploymentPlan, plan_deployment
 from .drift import DriftAlarm, DriftClassification, DriftMonitor
 from .engine import PositioningEngine
+from .rssi import distance_to_rssi
 from .schedule import (REASON_DARK, REASON_LOSS, REASON_NEVER, REASON_NOISE)
 from .simulate import rectangular_walk, simulate_walk
 from .uncertainty import PositionUncertainty
@@ -110,6 +114,24 @@ BATTERY_EXHAUSTED_LEVEL = 0.05
 # the next day is worth flagging while the ward is running; one
 # due next week is a planning matter, not a live-track warning.
 DEFAULT_FORECAST_WINDOW_HOURS = 24.0
+
+# How many recent steps the drift reference's exclusion scores
+# cover — the same 20 readings as the drift monitor's own
+# window, so the reference exclusion is chosen on the same
+# evidence the alarm reads.
+DRIFT_CONSENSUS_WINDOW = 20
+
+# How much better a challenger's fit must be before it displaces
+# the drift reference's current exclusion: the challenger's mean
+# score must be below this fraction of the incumbent's. A third
+# better is well outside the tally's own noise (each step's score
+# is a sum of three |residuals| near 2 dB, so a 20-step tally's
+# relative noise is about a tenth), so the reference only moves
+# when the evidence clearly says another beacon disagrees more —
+# and on a healthy walk, where every exclusion fits about
+# equally, it stays put instead of flip-flopping between
+# references and inflating every beacon's residual spread.
+DRIFT_CONSENSUS_SWITCH_MARGIN = 0.67
 
 
 @dataclass(frozen=True)
@@ -366,22 +388,30 @@ class LiveTracker:
     ``drift_monitor`` is an optional ``DriftMonitor`` (built from
     the same beacons as the engine): when one is given, every
     located step feeds it the step's fresh readings together with
-    the live position just computed, and the position carries the
-    beacons currently alarming plus a plain-language alert per
-    alarming beacon — and every beacon's drift classification at
-    that step, so the position also says what the monitor thinks
-    is wrong with each beacon, not just which ones are alarming.
-    The reference is the track's own estimate,
-    not ground truth — each beacon is checked against the position
-    the consensus of the beacons produced — so a beacon reading
-    too loud alarms on the right beacon, while a beacon reading
-    too quiet drags the estimate with it and can alarm on the
-    wrong one; the monitor is a consistency check on the live
-    track, and the reliable per-beacon verdict still comes from
-    feeding it a reference position (a reference tag at a known
-    spot) directly. Only the beacons on the track's current floor
-    are fed to the monitor, since a beacon heard through a slab
-    would read as drift.
+    a reference position, and the position carries the beacons
+    currently alarming plus a plain-language alert per alarming
+    beacon — and every beacon's drift classification at that step,
+    so the position also says what the monitor thinks is wrong
+    with each beacon, not just which ones are alarming. The
+    reference is not the live estimate itself: a beacon reading
+    too quiet drags the live estimate with it, so its own
+    residual shrinks and the healthy beacons' residuals inflate
+    until the monitor alarms on the wrong beacon. Instead the
+    tracker fits the position once per beacon with that beacon
+    left out, scores each fit by how well the remaining beacons
+    agree with it, and feeds the monitor the best fit — the
+    position the consensus of the others produces — so the
+    disagreeing beacon's residual stays at its full size and the
+    alarm lands on it. The exclusion is chosen on a rolling
+    20-step tally of the scores and only changes when a
+    challenger fits a third better, so the reference does not
+    flip-flop between beacons on a healthy walk. The monitor is
+    still a consistency check on the live track, and the reliable
+    per-beacon verdict still comes from feeding it a reference
+    position (a reference tag at a known spot) directly. Only
+    the beacons on the track's current floor are fed to the
+    monitor, since a beacon heard through a slab would read as
+    drift.
     """
 
     def __init__(self, engine: PositioningEngine,
@@ -439,6 +469,14 @@ class LiveTracker:
         self._dark: dict[str, tuple[int, bool]] = {}
         self._last_t: float | None = None
         self._last: LivePosition | None = None
+        # The drift reference's exclusion scores: beacon id ->
+        # the last DRIFT_CONSENSUS_WINDOW per-step scores for the
+        # fit that leaves that beacon out. The incumbent exclusion
+        # is the beacon the monitor's reference currently leaves
+        # out; both are forgotten on reset, so a new device starts
+        # with no opinion about which beacon disagrees.
+        self._drift_exclusion_scores: dict[str, deque[float]] = {}
+        self._drift_exclusion: str | None = None
 
     @property
     def last_position(self) -> LivePosition | None:
@@ -611,8 +649,9 @@ class LiveTracker:
         tracker was given a drift monitor, the position also
         carries the beacons currently alarming on it — each
         beacon's rolling mean RSSI residual measured against the
-        live position just computed — with a plain-language alert
-        per alarming beacon.
+        consensus reference (the position the other beacons
+        agree on, with the most disagreeing beacon left out) —
+        with a plain-language alert per alarming beacon.
 
         Returns the live position, or None when fewer than three
         fresh beacons remain — trilateration needs three, and a
@@ -686,6 +725,72 @@ class LiveTracker:
         self._last = live
         return live
 
+    def _drift_reference(self, heard: dict[str, float],
+                         position) -> tuple[float, float]:
+        """The position the drift monitor measures residuals
+        against for this step.
+
+        ``heard`` is this step's readings from the beacons on the
+        track's current floor, ``position`` the live position just
+        computed. Each beacon in turn is left out, the position
+        is fitted from the rest, and the fit is scored by the sum
+        of the remaining beacons' |residuals| against it — a fit
+        that leaves the disagreeing beacon out fits the rest
+        well, while a fit that keeps it in has to compromise
+        between its reading and theirs. The scores accumulate in
+        a rolling 20-step tally per exclusion, and the reference
+        is the incumbent exclusion's fit — the exclusion only
+        changes when a challenger fits a third better, so one
+        noisy step cannot flip the reference. The scores are
+        compared as means, so a beacon heard less often is not
+        favoured for having a shorter tally. When fewer than
+        four beacons were heard on this floor no exclusion leaves
+        three to fit from, so the live position is the reference
+        — the old behaviour — and when a fit fails (degenerate
+        geometry) that exclusion is skipped for the step.
+        """
+        if len(heard) < 4:
+            return (position.x, position.y)
+        fits: dict[str, tuple[float, float]] = {}
+        for excluded in heard:
+            subset = {beacon_id: value
+                      for beacon_id, value in heard.items()
+                      if beacon_id != excluded}
+            try:
+                fit = self.engine.estimate_raw(subset)
+                score = 0.0
+                for beacon_id, observed in subset.items():
+                    beacon = self.engine.beacons[beacon_id]
+                    exponent = (self.engine.path_loss_exponent
+                                if self.engine.path_loss_exponent
+                                is not None
+                                else beacon.path_loss_exponent)
+                    distance = math.hypot(
+                        fit[0] - beacon.x, fit[1] - beacon.y)
+                    predicted = distance_to_rssi(
+                        distance, beacon.rssi_at_1m, exponent)
+                    score += abs(observed - predicted)
+            except ValueError:
+                continue
+            fits[excluded] = fit
+            scores = self._drift_exclusion_scores.setdefault(
+                excluded, deque(maxlen=DRIFT_CONSENSUS_WINDOW))
+            scores.append(score)
+        if not fits:
+            return (position.x, position.y)
+        means = {excluded: (sum(self._drift_exclusion_scores[excluded])
+                            / len(self._drift_exclusion_scores[excluded]))
+                 for excluded in fits}
+        best = min(means, key=lambda excluded: means[excluded])
+        if (self._drift_exclusion is None
+                or self._drift_exclusion not in means):
+            self._drift_exclusion = best
+        elif (best != self._drift_exclusion
+                and means[best] < DRIFT_CONSENSUS_SWITCH_MARGIN
+                * means[self._drift_exclusion]):
+            self._drift_exclusion = best
+        return fits[self._drift_exclusion]
+
     def _drift_alarms_at(self, position, heard_now: set[str],
                          rssi: dict[str, float]
                          ) -> tuple[DriftAlarm, ...]:
@@ -693,22 +798,25 @@ class LiveTracker:
         beacons alarming now. Empty when the tracker has no
         monitor.
 
-        The monitor gets the live position just computed — with its
-        floor — and the beacons heard in this reading that sit on
-        the track's current floor. The monitor is floor-aware, so
-        the position carries the floor it was estimated on; the
-        same-floor filter stays as defence in depth, so a beacon
-        heard through a slab never reaches the monitor at all. A
-        step too thin to locate never reaches here, so the monitor
-        is only fed positions the tracker actually produced.
+        The monitor gets the consensus reference — the position
+        the other beacons agree on, with the most disagreeing
+        beacon left out — and the beacons heard in this reading
+        that sit on the track's current floor. The monitor is
+        floor-aware, so the position carries the floor it was
+        estimated on; the same-floor filter stays as defence in
+        depth, so a beacon heard through a slab never reaches
+        the monitor at all. A step too thin to locate never
+        reaches here, so the monitor is only fed positions the
+        tracker actually produced.
         """
         if self._drift_monitor is None:
             return ()
+        heard = {beacon_id: rssi[beacon_id] for beacon_id in heard_now
+                 if self.engine.beacons[beacon_id].floor
+                 == position.floor}
+        reference = self._drift_reference(heard, position)
         self._drift_monitor.observe(
-            (position.x, position.y, position.floor),
-            {beacon_id: rssi[beacon_id] for beacon_id in heard_now
-             if self.engine.beacons[beacon_id].floor
-             == position.floor})
+            (reference[0], reference[1], position.floor), heard)
         return tuple(self._drift_monitor.alarms())
 
     def reset(self) -> None:
@@ -719,6 +827,8 @@ class LiveTracker:
         self._battery.clear()
         self._last_t = None
         self._last = None
+        self._drift_exclusion_scores.clear()
+        self._drift_exclusion = None
         self._plan_t0 = None
         if self._drift_monitor is not None:
             self._drift_monitor.reset()

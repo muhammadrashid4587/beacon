@@ -578,11 +578,10 @@ def render_map_overlay(rows: list[dict], beacons: list[Beacon],
     verdict when the monitor gave one, and the legend carries
     the alarm state at the end of the track — so a dashboard
     sees the beacon going bad without opening the export. The
-    alarms are the monitor's own, self-referenced ones (see
-    :class:`beacon.drift.DriftMonitor`): a beacon reading too
-    quiet can alarm on the wrong beacon, so the badge marks what
-    the monitor recorded, not a ground-truth diagnosis, and a
-    track recorded without a monitor marks nothing.
+    alarms are the monitor's own, consensus-referenced ones
+    (see :class:`beacon.drift.DriftMonitor`): the badge marks
+    what the monitor recorded, not a ground-truth diagnosis, and
+    a track recorded without a monitor marks nothing.
 
     With ``smoothed_rows`` — the rows of the smoothed export of
     the same track, as ``load_track_json`` loads a

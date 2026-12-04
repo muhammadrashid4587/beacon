@@ -115,9 +115,13 @@ class MultiDeviceTracker:
     device. The alarms are the same consistency check as on a
     single-device track —
     each beacon checked against the position the consensus of
-    the beacons produced — with the same honest limit: a beacon
-    reading too quiet can drag the estimate with it and alarm on
-    the wrong beacon. The tracker records every device's track
+    the beacons produced, with the most disagreeing beacon left
+    out — so a beacon reading too quiet alarms on the right
+    beacon, and the remaining honest limit is the verdict: the
+    consensus reference is a raw three-beacon fit, so a steady
+    offset's residuals spread wider than against the filtered
+    live estimate and the classifier may call it noisy instead
+    of uncertain. The tracker records every device's track
     as it runs — one position (or None, for a reading too thin
     to locate) per reading — and ``export_track_json`` /
     ``export_track_csv`` write all of them as one combined file,

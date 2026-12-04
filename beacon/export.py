@@ -40,12 +40,12 @@ numbers it rests on — so the export also says what the monitor
 thinks is wrong with each beacon, not just which ones are
 alarming; a track recorded without a monitor exports empty
 classifications. The alarms say only what the monitor establishes —
-the monitor's reference is the track's own estimate, not ground
-truth, so a beacon 8 dB too quiet can alarm on the wrong beacon
-— and the export carries them as recorded, without claiming a
-ground-truth attribution; the same holds for the
-classifications, which are a hint from the same self-referenced
-monitor, not a diagnosis.
+the monitor's reference is the track's own estimate with its
+worst beacon left out, not ground truth, so the alarm names the
+beacon that disagrees with the consensus of the others — and the
+export carries them as recorded, without claiming a ground-truth
+attribution; the same holds for the classifications, which are a
+hint from the same consensus-referenced monitor, not a diagnosis.
 
 Both formats round-trip: ``load_track_json`` / ``load_track_csv``
 read back exactly the rows ``track_rows`` produced, so an export
