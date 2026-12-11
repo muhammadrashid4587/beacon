@@ -27,6 +27,7 @@ from beacon import (Beacon, DriftAlarm, DriftMonitor, LiveTracker,
                     PositioningEngine, drift_alerts)
 from beacon.simulate import (rectangular_walk, simulate_multifloor_walk,
                              simulate_walk, two_floor_walk)
+from beacon.sweep import build_steps
 from beacon.tracking import format_output, main
 
 # Four corner beacons in a 20 x 12 m ward, matching the CLI defaults.
@@ -920,6 +921,64 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # Both floors were actually monitored, not skipped.
         self.assertIsNotNone(monitor.status("A"))
         self.assertIsNotNone(monitor.status("E"))
+
+    def test_raw_revisit_recovers_late_restart_slow_sag(self):
+        # The raw-RSSI route (v0.90.0): on three loops a slow sag
+        # whose reference flips mid-walk loses its pre-change
+        # decline to the long-history restart, and the guarded
+        # routes stay silent on the short post-restart history —
+        # 38 seeds in-sample. The raw levels never restart, so
+        # the revisit delta over the whole raw history still
+        # measures the decline: D reads battery-sag on 48 seeds
+        # in-sample (was 24), the recovered seeds reading noisy
+        # (35, was 52), uncertain (8, was 14) or healthy (9, was
+        # 10) before. The other beacons never borrow the route:
+        # no quiet step and no steady offset fires on it, pinned
+        # by the one-loop tallies above.
+        verdicts: dict[str, int] = {}
+        for seed in range(1, 101):
+            tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
+            for c in tracker.drift_classifications():
+                if c.id == "D":
+                    verdicts[c.verdict] = verdicts.get(c.verdict, 0) + 1
+        self.assertEqual(verdicts, {
+            "battery-sag": 48, "noisy": 35,
+            "healthy": 9, "uncertain": 8})
+        # Seed 23 is one of the recovered ones: guard-active with
+        # a short post-restart history, its verdict now rests on
+        # the raw levels, and the reason says so.
+        tracker, _ = _run(build_steps(23, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("raw RSSI", by_id["D"].reason)
+
+    def test_raw_history_survives_long_history_restart(self):
+        # The raw history is the evidence the restart must not
+        # remove: restarting the long history clears the residual
+        # history on the floor but leaves every raw level in
+        # place, so the revisit delta over the raw levels is
+        # still computable afterwards — and reset() clears it
+        # with everything else, so a new device starts clean.
+        steps = build_steps(23, 3, "slow-sag")
+        monitor = DriftMonitor(BEACONS)
+        tracker = LiveTracker(PositioningEngine(BEACONS),
+                              drift_monitor=monitor)
+        for i, step in enumerate(steps):
+            tracker.feed(step["rssi"], float(i))
+        raw_before = len(monitor._raw_history["D"])
+        self.assertGreater(raw_before, 0)
+        delta, _, pairs, _ = monitor._raw_revisit_delta("D", 0)
+        self.assertIsNotNone(delta)
+        self.assertLess(delta, -1.0)
+        self.assertGreaterEqual(pairs, 5)
+        monitor.reset_long_history(0)
+        self.assertEqual(len(monitor._raw_history["D"]), raw_before)
+        self.assertEqual(
+            list(monitor._long_observations["D"].get(0, ())), [])
+        delta_after, _, _, _ = monitor._raw_revisit_delta("D", 0)
+        self.assertEqual(delta_after, delta)
+        monitor.reset()
+        self.assertEqual(list(monitor._raw_history["D"]), [])
 
 
 class TrackingDriftCliTest(unittest.TestCase):

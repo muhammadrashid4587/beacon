@@ -196,6 +196,34 @@ detection still rests on the short window: the alarm, the moved
 and noisy verdicts, and the fast-sag fallback all read the short
 window exactly as before.
 
+Each beacon also keeps its raw RSSI levels — the observed dBm
+at each reading, per floor — in a history no restart ever
+clears. A residual is the observed level minus the level
+predicted at the consensus position, so a reference change
+writes a step into every residual that straddles it, which is
+why the residual long history restarts: the step reads as a
+decline. The cost is the pre-change evidence — a slow sag
+whose reference flips mid-walk loses the decline it had
+built up, and the guarded routes stay silent until the
+post-change history grows past the window. The raw level is
+never touched by the reference, so it needs no restart: a
+revisit comparison on raw levels, later minus earlier at the
+same spot, cancels the path pattern and carries the genuine
+decline across the restart. Where the guard is active — a
+restarted floor with a short post-restart history — the
+classifier reads that raw revisit delta at the same bars as
+the residual revisit (-1.0 dB, 1.5 standard errors, five
+pairs) and the same mean gate, and calls the sag the
+restart cut away. The thirteen earlier attempts to recover
+it from the residual side all failed — the discarded
+segments' slopes, half-slopes, shape, and restart step
+cannot separate a step from a ramp once the reference has
+moved — and the raw side is what separates them: a step
+has almost no revisits to compare on one loop, and on
+three its post-restart level does not read weak, so the
+mean gate keeps it out, while a genuine decline falls at
+the same spot across loops.
+
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
 default walk, 7.6 m on a doubled loop, 3.8 m on a quadrupled one.
@@ -1475,6 +1503,25 @@ class DriftMonitor:
             b.id: {} for b in beacons}
         self._history: dict[str, deque[tuple[int, float, float, int, float]]] = {
             b.id: deque(maxlen=history) for b in beacons}
+        # The raw RSSI levels per beacon — (sequence, x, y, floor,
+        # observed dBm) — kept alongside the residual history and
+        # never restarted. A residual is the observed level minus
+        # the level predicted at the consensus (estimated)
+        # position, so a reference change writes a step into every
+        # residual that straddles it, and the long history is
+        # restarted to remove that step — which also removes the
+        # pre-change decline a slow sag had built up. The raw
+        # level is never touched by the reference, so it needs no
+        # restart: a revisit comparison on raw levels — later
+        # minus earlier at the same spot — cancels the path
+        # pattern (the same spot reads the same distance) and
+        # carries the genuine decline across the restart. The
+        # restart clears the residual history only; the raw
+        # history survives it, bounded by the same history
+        # length. Cleared by reset(), and a fresh monitor starts
+        # with none.
+        self._raw_history: dict[str, deque[tuple[int, float, float, int, float]]] = {
+            b.id: deque(maxlen=history) for b in beacons}
         # Floors whose long history was restarted against a new
         # consensus reference — see reset_long_history. While a
         # restarted floor's long history holds no more readings
@@ -1587,6 +1634,8 @@ class DriftMonitor:
                 long_windows[floor] = deque(maxlen=self._long_window)
             long_windows[floor].append(entry)
             self._history[beacon_id].append(entry)
+            self._raw_history[beacon_id].append(
+                (self._seq, x, y, floor, observed))
 
     def feed(self, step: dict) -> None:
         """Feed one simulator step: ``{"true": (x, y[, floor]),
@@ -1606,6 +1655,8 @@ class DriftMonitor:
                 observations.clear()
         for history in self._history.values():
             history.clear()
+        for raw_history in self._raw_history.values():
+            raw_history.clear()
         self._long_history_restarted.clear()
         self._seq = 0
 
@@ -1820,6 +1871,63 @@ class DriftMonitor:
         mean_delta = _mean(deltas)
         se = _stdev(deltas) / math.sqrt(len(deltas))
         return mean_delta, se, len(deltas), len(used_earlier)
+
+    def _raw_revisit_delta(self, beacon_id: str, floor: int
+                           ) -> tuple[float | None, float | None, int, int]:
+        """Mean change in RAW RSSI at the same spot between visits.
+
+        The same matching as :meth:`_revisit_delta` — each reading
+        takes the closest earlier reading at (nearly) the same
+        position, at least ``revisit_gap`` readings earlier, on the
+        same floor — but the values are the observed levels, not
+        the residuals, and both sides come from the raw history,
+        which no restart ever clears. A residual revisit compares
+        two references when its window straddles a restart, so
+        the residual history is restarted and the comparison
+        loses the pre-change readings; a raw revisit compares two
+        levels at the same spot, and the reference never touches
+        a level, so the whole walk is comparable and the decline
+        a slow sag built up before the restart is still there to
+        measure after it. The path pattern cancels — the same
+        spot reads the same distance — so the delta is the
+        beacon's own change, plus noise. Returns
+        ``(mean_delta, honest_se, pairs, distinct_earlier)`` — or
+        ``(None, None, pairs, distinct_earlier)`` when fewer than
+        five pairs match. The standard error is the honest one
+        (see :func:`_revisit_stable`): the larger of the scatter's
+        own standard error and the count-based one,
+        ``noise_db * sqrt(1/pairs + 1/distinct_earlier)`` — the
+        pairs share earlier readings across loops, so the scatter
+        understates how noisy the mean really is, the same way
+        it does for the residual revisit on a dense single loop.
+        """
+        history = self._raw_history[beacon_id]
+        deltas = []
+        used_earlier: set[int] = set()
+        for seq, x, y, entry_floor, raw in history:
+            if entry_floor != floor:
+                continue
+            best = None
+            for old_seq, old_x, old_y, old_floor, old_raw in history:
+                if old_seq > seq - self._revisit_gap:
+                    break
+                if old_floor != floor:
+                    continue
+                distance = math.hypot(x - old_x, y - old_y)
+                if best is None or distance < best[0]:
+                    best = (distance, old_seq, old_raw)
+            if best is not None and best[0] <= self._revisit_radius_m:
+                used_earlier.add(best[1])
+                deltas.append(raw - best[2])
+        if len(deltas) < 5:
+            return None, None, len(deltas), len(used_earlier)
+        mean_delta = _mean(deltas)
+        scatter_se = _stdev(deltas) / math.sqrt(len(deltas))
+        honest_se = max(
+            scatter_se,
+            self._noise_db * math.sqrt(1.0 / len(deltas)
+                                       + 1.0 / len(used_earlier)))
+        return mean_delta, honest_se, len(deltas), len(used_earlier)
 
     def classify(self, beacon_id: str, floor: int | None = None
                  ) -> DriftClassification:
@@ -2297,6 +2405,57 @@ class DriftMonitor:
                         f"third to the last — a dying battery gets "
                         f"noisier as it drains")
                 return result("battery-sag", reason)
+
+        # Battery sag across a restart, read from the raw levels:
+        # the routes above go silent on a restarted floor while
+        # its long history holds no more readings than the short
+        # window, because a step the exclusion writes into a
+        # fresh residual history reads as a decline — and a slow
+        # sag whose reference flips mid-walk loses the
+        # pre-change decline evidence those routes would have
+        # read. The raw levels never restart, so the decline is
+        # still measurable: the raw revisit delta over the whole
+        # raw history, at the same bars as the residual revisit
+        # (-1.0 dB, 1.5 standard errors, five pairs) and the same
+        # mean gate (-1.5 dB on the long history's mean, so the
+        # beacon still reads weak against the current reference).
+        # The standard error is the honest one — the larger of
+        # the scatter's and the count-based one — since the raw
+        # pairs share earlier readings across loops. Measured on
+        # the pinned sweeps: on three loops it recovers 24 of
+        # the 38 late-restart slow sags the guarded routes miss
+        # (24 to 48 in-sample), and it fires on no quiet step
+        # and no steady offset on one loop (126 and 48 seeds in
+        # the same context) or on three — a step has almost no
+        # revisits to compare on one loop, and on three its
+        # post-restart level does not read weak, so the mean gate
+        # keeps it out. It runs only where the guard is active —
+        # a restarted floor with a short post-restart history —
+        # so a floor that was never restarted keeps the routes
+        # above, and it runs before the moved and noisy checks
+        # below, so a proven decline is named for the decline
+        # even when the window spreads wide, the same ordering
+        # as the long-history sag route.
+        if (floor in self._long_history_restarted
+                and len(long_window) <= self._window):
+            (raw_delta, raw_delta_se, raw_pairs,
+             raw_distinct) = self._raw_revisit_delta(beacon_id, floor)
+            if (raw_pairs >= 5
+                    and raw_delta is not None
+                    and raw_delta_se is not None
+                    and raw_delta < SAG_DELTA_MAX_DB
+                    and raw_delta < SAG_DELTA_MIN_T * raw_delta_se
+                    and long_mean < SAG_MEAN_MAX_DB):
+                return result(
+                    "battery-sag",
+                    f"the raw RSSI at revisited spots fell "
+                    f"{raw_delta:.2f} dB over the whole walk "
+                    f"({raw_pairs} pairs) and the mean residual "
+                    f"over the {len(long_window)}-reading "
+                    f"post-restart history is {long_mean:.2f} dB — "
+                    f"the decline the restart cut away is still "
+                    f"there in the levels the reference never "
+                    f"touched")
 
         # Moved, over the longer history: the short window's spread
         # is an estimate from few readings, and a move whose spread

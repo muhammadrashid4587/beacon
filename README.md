@@ -6826,3 +6826,80 @@ loops, a slower drain thins below the noise. The next
 item is still the one the v0.88.0 notes left: let a slow
 decline survive a restart, so the evidence is not cut
 every time the reference changes hands.
+
+## The raw levels survive the restart
+
+That item is what this version ships — from outside the
+monitor's residual stream, because thirteen measured
+attempts on the residual side all failed: the full
+slopes, the half-segment slopes, the shape, and the
+restart step on the discarded segments cannot separate
+a mid-segment step from a genuine decline once the
+reference has moved. The evidence loss at a late
+restart is irrecoverable from the monitor's side, and
+the fix does not try to recover it there. A residual is
+the observed level minus the level predicted at the
+consensus position, so a reference change writes a step
+into every residual that straddles it; the raw level is
+never touched by the reference. The monitor now keeps
+the raw RSSI levels per beacon in a history no restart
+ever clears, and where the guard is active — a
+restarted floor with a short post-restart history — the
+classifier reads the raw revisit delta over the whole
+raw history: later minus earlier at the same spot, at
+the monitor's own 1.0 m radius and 10-reading gap, at
+the existing sag bars (-1.0 dB, 1.5 standard errors,
+five pairs) and the existing mean gate (-1.5 dB on the
+post-restart long history's mean). No new threshold was
+fitted: the window is the full raw history, the radius
+is the revisit radius, the bars are the sag bars, and
+the standard error is the honest one — the larger of
+the scatter's and the count-based one — since the raw
+pairs share earlier readings across loops, the same
+reason the residual revisit uses it. The path pattern
+cancels in the comparison, so the delta is the beacon's
+own change, plus noise.
+
+Measured behaviour (the same sweeps as v0.89.0, seeds
+1–100 in-sample and 101–200 out of sample):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 9/11 | 48/42 | 48/42 | 48/42 |
+
+On three loops the route recovers 24 of the 38
+late-restart slow sags the guarded routes miss
+in-sample (24 to 48; out of sample 26 to 42), and it
+fires on no quiet step and no steady offset anywhere
+it was measured: the one-loop pinned tallies stand
+exactly (quiet D `battery-sag` 19/18, offset B 7/6),
+and the other three-loop cells stand exactly too —
+quiet fake-sag 3/1, steady-offset `battery-sag` 0/0,
+moved 60/67, noisy 98/98, healthy 81/75. Four and
+five loops are identical to three (48/42): D goes dark
+around step 95, so the later loops add no D evidence
+whatever, and the raw history they would extend is
+already complete.
+
+Two honest limits, both measured. The matching, not
+the statistic, is the binding constraint: the live
+track's estimated positions err by a median 3.55 m,
+so most cross-loop pairs never fall inside the 1.0 m
+radius — with true positions the same gate recovers 31
+of the 38 late-restart sags in-sample, against 24 with
+the estimates. A 2.0 m radius recovers that ground
+(31) but fakes on the quiet step (7 seeds) and the
+steady offset (2), so the radius stays at the
+monitor's own 1.0 m. And the 0.12-per-hour slow sag
+was not re-measured for this route: the v0.89.0
+numbers there (0/0, 1/3, 4/2, 8/5) stand, since the
+route only runs where the guard is active and the
+slower decline rarely reads weak enough to reach it.
+
+One correction to the v0.89.0 table above: its
+out-of-sample cells for the 7 m move (65) and the
+steady-offset move (36) do not reproduce — pristine
+0.89.0 re-measured at 67 and 35, identical with and
+without this change, so the discrepancy is in the
+table, not the detector, and the numbers in this
+section carry the re-measured values.
