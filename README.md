@@ -7357,3 +7357,50 @@ The gate is now read before the reads, so a beacon that
 does not read weak against the current reference skips them
 entirely. The verdicts are identical everywhere measured;
 only the work is gone.
+
+## The mean gate, measured — and why it stays at -1.5 dB
+
+The v0.97.0 notes left the mean gate as the ceiling on the
+0.12-per-hour sag: over three loops the reference restarts on
+141 of 200 walks and 43 end inside the guard, but only five of
+those pass the raw route's -1.5 dB mean gate. This version
+measured relaxing that gate — the raw route only, the short
+window's gate untouched — to -1.0 dB, the magnitude the
+revisit-delta, level-drop and late-decline bars already use.
+On the canonical cells it looks free. It would recover the
+0.3-per-hour sag on two loops from 11/15 to 13/17 and on
+three loops from 62/58 to 64/59, and the 0.12-per-hour sag
+on three loops from 2/7 to 2/8 (seed 189, whose post-restart
+mean reads -1.46 dB, just above the gate), and it fires
+nowhere else canonical: the quiet step on two, three and
+five loops, the steady offset on one, two, three and five,
+and the moved, noisy and healthy three-loop cells all stand
+exactly, as does the pinned one-loop mid-walk step at 19/18.
+
+The smaller step is what rejects it. A 4 dB step landing
+mid-walk on three loops — half the canonical step, the size
+a fitted cut would walk through — already reads
+`battery-sag` on 11/8 seeds, and the relaxed gate adds one
+more on each sample (seeds 85 and 141, post-restart means
+-1.06 and -1.44 dB) plus a healthy A on seed 8, whose
+post-restart history is a single reading at -1.26 dB. The
+genuine recoveries sit in the same band (-1.18 to -1.46 dB),
+so no threshold inside it separates them: a gate at -1.45 dB
+would keep only seed 189 and fake nothing measured, but
+that is a cut fitted between two seeds, not a convention.
+The neighbouring forms were measured and rejected too. A
+significance mean gate — the long-history route's 1.5
+standard errors below zero — recovers no 0.12-per-hour seed
+and fakes the healthy B on seven of them (2 in-sample, 5
+out), because B's post-restart mean sits near -0.3 dB with a
+small standard error while its raw reads pass. Reading the
+gate on the last third of the post-restart history instead
+of its whole mean, at -1.0 dB, recovers more sags but fakes
+the 4 dB step on six more seeds and a healthy C on the 2 dB
+step. So the mean gate stays at -1.5 dB: the seeds it costs
+— seed 189's 0.12-per-hour sag reading `noisy`, seed 12's
+three-loop slow sag reading `healthy` at -1.45 dB — are
+pinned by a test alongside the 4 dB step it protects. What
+is left is still a step-versus-ramp discriminator that
+separates a mid-walk step from a drain on the pair deltas
+themselves; the mean, in any of these forms, does not.

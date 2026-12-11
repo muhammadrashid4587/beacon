@@ -1262,6 +1262,50 @@ class LiveTrackerDriftTest(unittest.TestCase):
         by_id = {c.id: c for c in tracker.drift_classifications()}
         self.assertEqual(by_id["D"].verdict, "uncertain")
 
+    def test_raw_route_mean_gate_stays_at_1p5_db(self):
+        # The mean gate, measured (v0.98.0): relaxing the raw
+        # route's mean gate from -1.5 dB to -1.0 dB would
+        # recover the 0.3-per-hour sag 11/15 to 13/17 on two
+        # loops and 62/58 to 64/59 on three, and the
+        # 0.12-per-hour sag 2/7 to 2/8 on three (seed 189,
+        # post-restart mean -1.46 dB, reading noisy here), and
+        # it fires on no canonical quiet, offset, moved, noisy
+        # or healthy cell. A 4 dB step landing mid-walk on
+        # three loops rejects it: the relaxed gate fakes
+        # battery-sag on seeds 85 and 141 (means -1.06 and
+        # -1.44 dB, inside the genuine recoveries' band) and
+        # on the healthy A of seed 8, so no threshold in the
+        # band separates a smaller step from a drain without
+        # fitting a cut between seeds. The significance form
+        # fakes the healthy B on seven 0.12-per-hour seeds and
+        # the last-third form fakes the 4 dB step on six more,
+        # so the gate stays at -1.5 dB and these verdicts stand.
+        tracker, _ = _run(build_steps(189, 3, "slow-sag-0.12"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "noisy")
+        self.assertEqual(by_id["B"].verdict, "healthy")
+        tracker, _ = _run(build_steps(12, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "healthy")
+        for seed, want_d in ((85, "healthy"), (141, "noisy")):
+            steps = simulate_walk(
+                rectangular_walk(20.0, 12.0, 10) * 3,
+                BEACONS, noise_db=2.0, seed=seed)
+            for step in steps[len(steps) // 2:]:
+                step["rssi"]["D"] -= 4.0
+            tracker, _ = _run(steps)
+            by_id = {c.id: c
+                     for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, want_d,
+                             f"4 dB step seed {seed}")
+        steps = simulate_walk(rectangular_walk(20.0, 12.0, 10) * 3,
+                              BEACONS, noise_db=2.0, seed=8)
+        for step in steps[len(steps) // 2:]:
+            step["rssi"]["D"] -= 4.0
+        tracker, _ = _run(steps)
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["A"].verdict, "uncertain")
+
 
 class TrackingDriftCliTest(unittest.TestCase):
     def test_demo_with_drift_has_empty_alarms(self):
