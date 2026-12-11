@@ -2315,6 +2315,16 @@ class DriftMonitor:
         if not (floor in self._long_history_restarted
                 and len(long_window) <= self._window):
             return None
+        # Every read below carries the same mean gate, so a
+        # beacon that does not read weak against the current
+        # reference cannot fire any of them — check it before
+        # computing the reads, several of which recompute
+        # leave-one-out positions and smooth them. The verdicts
+        # are identical; the reads are simply not computed for
+        # a beacon the mean gate already excludes (see the
+        # README v0.97.0 notes).
+        if long_mean >= SAG_MEAN_MAX_DB:
+            return None
         (raw_delta, raw_delta_se, raw_pairs,
          _raw_distinct) = self._raw_revisit_delta(beacon_id, floor)
         if (raw_pairs >= 5

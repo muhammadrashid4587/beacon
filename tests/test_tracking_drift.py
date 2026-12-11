@@ -1230,6 +1230,39 @@ class LiveTrackerDriftTest(unittest.TestCase):
                              f"quiet seed {seed}")
 
 
+    def test_raw_route_stays_closed_past_the_guard(self):
+        # The guard ceiling, measured (v0.97.0): the raw route
+        # closes once the post-restart history grows past the
+        # window, and most missed slow sags are past that leg —
+        # seed 8's three-loop slow sag ends with a 42-reading
+        # post-restart history, its whole-walk raw delta and
+        # mean gate already passing, and still reads healthy.
+        # Opening the route there is not clean: dropping the
+        # short-history leg alone fakes the three-loop quiet
+        # step on 192 of 200 seeds, and narrowing it to a
+        # third-to-third ramp — the raw level falling first to
+        # middle and again middle to last — still fakes a step
+        # that lands in the middle third, where both falls
+        # read the step diluted: the two-loop mid-walk quiet
+        # step (step 40 of 80) would fake battery-sag on
+        # 55/48 seeds in/out of sample, against 6/8 pinned
+        # above. Post-restart slope, within-half falls and
+        # finer segment falls were measured too and none
+        # separates a mid-walk step from a ramp without a
+        # fitted magnitude cut, so the route stays closed past
+        # the guard and both seeds keep their verdicts.
+        tracker, _ = _run(build_steps(8, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "healthy")
+        steps = simulate_walk(rectangular_walk(20.0, 12.0, 10) * 2,
+                              BEACONS, noise_db=2.0, seed=1)
+        for step in steps[40:]:
+            step["rssi"]["D"] -= 8.0
+        tracker, _ = _run(steps)
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "uncertain")
+
+
 class TrackingDriftCliTest(unittest.TestCase):
     def test_demo_with_drift_has_empty_alarms(self):
         out = io.StringIO()

@@ -7291,3 +7291,69 @@ the raw route, so no pairing read can recover them —
 the decline is real but never flips the reference, and
 the routes that run without a flip have already had
 their say.
+
+## The guard ceiling, measured — and why the route stays closed
+
+The v0.96.0 notes left the guard itself as the ceiling: the
+raw route closes once the post-restart history grows past the
+20-reading window, so no pairing read can recover a sag whose
+reference flipped early. This version investigated opening
+it, and measured why it stays closed. First, the ceiling is
+not one leg. On the 0.12-per-hour sag over three loops the
+reference restarts on 141 of 200 walks and 43 end inside the
+guard, but only five pass the mean gate too — there the mean
+gate is the ceiling, as v0.96.0 said, and no guard change
+recovers those seeds. On the 0.3-per-hour sag the guard leg
+is the binding one: most missed seeds are past it, their
+whole-walk raw delta and mean gate already passing.
+
+Dropping the short-history leg alone recovers them — the
+0.3 sag would rise 62/58 to 82/85 on three loops, the
+0.12-per-hour sag 11/6 to 50/43 on five — and fakes
+everything a step can fake: the three-loop quiet step reads
+`battery-sag` on 192 of 200 seeds (97 in-sample, 95 out) and
+a steady offset on 19, because once the history has rebuilt
+a step reads exactly like a decline in the whole-walk delta.
+Narrowing the opened route to a ramp does not repair it. The
+natural shape gate — the raw level falling third to third,
+first to middle and again middle to last at the sag's own
+bars, the late fall at least half the early one, on the
+Kalman-smoothed leave-one-out positions at the wider radius
+— is clean on every canonical cell (it recovers 12/14
+three-loop slow sags, 7/3 on two loops and 29/21 of the
+0.12-per-hour sag on five, and fires on no quiet step,
+steady offset, moved, noisy or healthy walk on any beacon,
+the pinned one-loop tallies standing exactly). But a step
+that lands in the middle third falls in both intervals,
+diluted: the two-loop mid-walk quiet step, step 40 of 80,
+would fake `battery-sag` on 55/48 seeds against the pinned
+6/8, and a step at the midpoint of a three- or five-loop
+walk fakes it on most seeds too. The canonical quiet
+scenario steps at reading 40 whatever the walk length, so
+on three loops the step sits on a third boundary and the
+gate looks clean; the step's timing, not the shape, was
+doing the work.
+
+The other discriminators were measured and rejected.
+Finer segment falls (quarters, sixths) pair spots from
+different parts of the loop and read geometry bias larger
+than the decline. Within-half and within-third falls, the
+post-restart slope of the leave-one-out residual, and
+pair deltas grouped by their later reading all leave a
+mid-walk step faking on tens of seeds, and the combinations
+that reach zero fakes do it only with a fitted cap on the
+total fall — a cut tuned to the 8 dB step in the simulator,
+which a smaller step would walk straight through. So the
+route stays closed past the guard: a slow sag whose
+reference flips early still reads noisy or healthy there,
+and that limit is now pinned by a test alongside the
+mid-walk step it protects.
+
+What does ship is the mean gate checked first. Every raw
+read carries the same -1.5 dB mean gate, but the route
+computed all six reads — including the leave-one-out
+trilaterations and Kalman smoothing — before checking it.
+The gate is now read before the reads, so a beacon that
+does not read weak against the current reference skips them
+entirely. The verdicts are identical everywhere measured;
+only the work is gone.
