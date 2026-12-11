@@ -312,7 +312,14 @@ notes).
 Telemetry is read as a start-versus-end comparison (the mean of
 the first five reports against the last five), so a constant
 reporting bias cancels; a bias that drifts over the walk does
-not, and is a measured limit, not a modelled one.
+not, and is a measured limit, not a modelled one. What
+separates that fake from a genuine drain is a second device
+re-walking the ward later (``confirm_battery_sag``): a drain
+keeps draining, so the re-walk's reports predict further loss
+and its RSSI corroborates, while a step sits at its level and
+its reports predict no further loss once the bias stops or
+saturates — confirmed, refuted, or honestly inconclusive in
+the band between (see the README v0.105.0 notes).
 
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
@@ -594,6 +601,19 @@ TELEMETRY_RELAXED_MEAN_MAX_DB = -1.0
 # is what keeps those out (see the README v0.102.0 notes).
 TELEMETRY_CONSISTENT_MEAN_MAX_DB = 0.0
 TELEMETRY_EDGE_REPORTS = 5
+# Second-device re-walk confirmation (see confirm_battery_sag):
+# a re-walk whose reported decline predicts under this much
+# further loss, and which does not itself read battery-sag,
+# refutes the first verdict — the reports stopped declining,
+# which a continuing drain cannot do and a step under a
+# drifting reporting bias must, once the bias stops or the
+# reported level saturates. Flat reports predict near zero
+# (measured -0.25 to 0.23 dB over the step re-walks) while
+# even a one-loop genuine re-walk predicts about 1 dB, so
+# 0.5 dB sits between the two with room on both sides; a
+# prediction between here and the 1.5 dB gate is inconclusive,
+# never a refutation.
+REWALK_REFUTED_TELEMETRY_MAX_DB = 0.5
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
@@ -1512,6 +1532,149 @@ class DriftClassification:
             "battery_telemetry_loss_db":
                 self.battery_telemetry_loss_db,
         }
+
+
+@dataclass(frozen=True)
+class RewalkConfirmation:
+    """What a second device's re-walk says about a sag verdict.
+
+    ``outcome`` is ``"confirmed"``, ``"refuted"`` or
+    ``"inconclusive"`` — see ``confirm_battery_sag``.
+    ``first_verdict`` and ``rewalk_verdict`` are the two walks'
+    classifications of the same beacon, and
+    ``rewalk_mean_residual_db`` and
+    ``rewalk_battery_telemetry_loss_db`` are the re-walk
+    numbers the outcome rests on (the latter None when the
+    re-walk carried too few battery reports to compare).
+    ``reason`` says in words why this outcome was reached.
+    """
+
+    id: str
+    outcome: str
+    reason: str
+    first_verdict: str
+    rewalk_verdict: str
+    rewalk_mean_residual_db: float
+    rewalk_battery_telemetry_loss_db: float | None
+
+    def to_dict(self) -> dict:
+        """JSON-friendly form, for dashboards and work orders."""
+        return {
+            "id": self.id,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "first_verdict": self.first_verdict,
+            "rewalk_verdict": self.rewalk_verdict,
+            "rewalk_mean_residual_db":
+                self.rewalk_mean_residual_db,
+            "rewalk_battery_telemetry_loss_db":
+                self.rewalk_battery_telemetry_loss_db,
+        }
+
+
+def confirm_battery_sag(first: DriftClassification,
+                        rewalk: DriftClassification
+                        ) -> RewalkConfirmation:
+    """Confirm or refute a ``battery-sag`` verdict by re-walk.
+
+    ``first`` is the classification that called the sag;
+    ``rewalk`` is a fresh monitor's classification of the same
+    beacon from a second device walking the ward again later,
+    fed that walk's battery reports as well as its readings.
+    The re-walk carries evidence the first walk does not: a
+    drain keeps draining, so its reported level keeps falling
+    and predicts further RSSI loss, while a step change sits
+    at its new level and its reports — honest ones, or a
+    drifting bias that has stopped or saturated against zero —
+    predict no further loss at all. No statistic on the first
+    walk separates those inside the consistent-fall band
+    (spread, late decline and timing alignment were each
+    measured and rejected, v0.103.0/v0.104.0); the re-walk is
+    the evidence with a later clock in it.
+
+    Confirmed when the re-walk's reported decline predicts at
+    least the telemetry gate's 1.5 dB of further loss and the
+    re-walk's RSSI corroborates it — the re-walk itself reads
+    ``battery-sag``, or its mean residual sits past the sag
+    mean gate (-1.5 dB). Refuted when the re-walk's reports
+    predict under 0.5 dB of further loss and the re-walk does
+    not itself read ``battery-sag``: the decline stopped,
+    which a drain's cannot. Everything else is inconclusive —
+    no telemetry on the re-walk, a prediction between the two
+    bars (a one-loop re-walk of a genuine drain predicts only
+    about 1 dB, and a still-drifting bias saturating against
+    zero predicts about 1.2 dB, so the middle band is where
+    both honest limits live), strong telemetry the RSSI does
+    not corroborate, or flat reports on a re-walk that reads
+    sag anyway. A first verdict that is not ``battery-sag``
+    has nothing to confirm and is inconclusive by construction.
+    The two classifications must name the same beacon.
+    """
+    if first.id != rewalk.id:
+        raise ValueError(
+            "re-walk confirmation needs the same beacon on both "
+            f"walks: got {first.id!r} and {rewalk.id!r}")
+    telemetry = rewalk.battery_telemetry_loss_db
+
+    def outcome(name: str, reason: str) -> RewalkConfirmation:
+        return RewalkConfirmation(
+            id=first.id, outcome=name, reason=reason,
+            first_verdict=first.verdict,
+            rewalk_verdict=rewalk.verdict,
+            rewalk_mean_residual_db=rewalk.mean_residual_db,
+            rewalk_battery_telemetry_loss_db=telemetry)
+
+    if first.verdict != "battery-sag":
+        return outcome(
+            "inconclusive",
+            f"first verdict is {first.verdict!r}, not "
+            "'battery-sag': nothing to confirm")
+    if telemetry is None:
+        return outcome(
+            "inconclusive",
+            "re-walk carried too few battery reports to "
+            "compare: a re-walk without telemetry cannot "
+            "separate a continuing drain from a level step")
+    if telemetry >= TELEMETRY_PREDICTED_LOSS_MIN_DB:
+        if (rewalk.verdict == "battery-sag"
+                or rewalk.mean_residual_db <= SAG_MEAN_MAX_DB):
+            return outcome(
+                "confirmed",
+                "re-walk reports predict "
+                f"{telemetry:.2f} dB of further loss and the "
+                "re-walk RSSI corroborates it "
+                f"(verdict {rewalk.verdict!r}, mean residual "
+                f"{rewalk.mean_residual_db:.2f} dB): the drain "
+                "is still draining")
+        return outcome(
+            "inconclusive",
+            "re-walk reports predict "
+            f"{telemetry:.2f} dB of further loss but the "
+            "re-walk RSSI does not corroborate it "
+            f"(verdict {rewalk.verdict!r}, mean residual "
+            f"{rewalk.mean_residual_db:.2f} dB)")
+    if telemetry < REWALK_REFUTED_TELEMETRY_MAX_DB:
+        if rewalk.verdict == "battery-sag":
+            return outcome(
+                "inconclusive",
+                "re-walk reports predict only "
+                f"{telemetry:.2f} dB of further loss yet the "
+                "re-walk itself reads 'battery-sag': the two "
+                "evidence sources disagree")
+        return outcome(
+            "refuted",
+            "re-walk reports predict only "
+            f"{telemetry:.2f} dB of further loss and the "
+            f"re-walk reads {rewalk.verdict!r}: the decline "
+            "stopped, as a step's does and a drain's cannot")
+    return outcome(
+        "inconclusive",
+        "re-walk reports predict "
+        f"{telemetry:.2f} dB of further loss, between the "
+        f"{REWALK_REFUTED_TELEMETRY_MAX_DB} dB refutation bar "
+        f"and the {TELEMETRY_PREDICTED_LOSS_MIN_DB} dB "
+        "confirmation gate: too much decline to refute, too "
+        "little to confirm — walk it again, longer")
 
 
 class DriftMonitor:

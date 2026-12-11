@@ -152,6 +152,16 @@ library, no dependencies, no BLE hardware needed.
   into the mean, a fall no larger than the loss the reports
   predict still counts, because the telemetry accounts for
   the whole observed decline.
+- Second-device re-walk confirmation: a `battery-sag` verdict
+  can be checked by a fresh monitor on a second device
+  walking the ward again later (`confirm_battery_sag`) — a
+  drain keeps draining, so the re-walk's reports predict
+  further loss with the RSSI corroborating, while a step sits
+  at its level and its reports predict no further loss once a
+  drifting reporting bias stops or saturates; the outcome is
+  confirmed, refuted, or honestly inconclusive in the band
+  between, where a too-short re-walk and a still-drifting
+  bias both live.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -7908,3 +7918,96 @@ the same walks; it is evidence the walk does not contain,
 such as a second device re-walking the ward after the
 verdict, which would read a step as a level and a drain
 as a continuing fall.
+
+## The second-device re-walk: a drain keeps draining, a step sits still
+
+The v0.104.0 notes ended by naming what was left: not another
+statistic on the same walks, but evidence the walk does not
+contain, such as a second device re-walking the ward after
+the verdict, which would read a step as a level and a drain
+as a continuing fall. This version builds that check.
+`confirm_battery_sag(first, rewalk)` takes the classification
+that called `battery-sag` and a fresh monitor's
+classification of the same beacon from a later re-walk, fed
+that walk's battery reports as well as its readings, and
+returns a `RewalkConfirmation`: confirmed, refuted, or
+inconclusive, with the re-walk numbers it rests on.
+
+The rule reuses the conventions already earned. Confirmed
+when the re-walk's reported decline predicts at least the
+telemetry gate's 1.5 dB of further loss and the re-walk's
+RSSI corroborates it — the re-walk itself reads
+`battery-sag`, or its mean residual sits past the sag mean
+gate (-1.5 dB). Refuted when the re-walk's reports predict
+under 0.5 dB of further loss and the re-walk does not itself
+read `battery-sag`: the decline stopped, which a drain's
+cannot and a step's must, once a drifting reporting bias
+stops or saturates against zero — a reported level cannot
+fall below nothing, so the lie exhausts itself. Everything
+else is inconclusive: no telemetry on the re-walk, a
+prediction between the two bars, strong telemetry the RSSI
+does not corroborate, or flat reports on a re-walk that
+reads sag anyway. No classifier code moved; the canonical
+tallies stand exactly, and confirmation is a second look at
+a verdict, not a new verdict.
+
+Measured behaviour (v0.105.0, re-walks with fresh noise
+draws, seeds 1-30; the first verdict is the `battery-sag`
+under check in every cell):
+
+| re-walk | confirmed | inconclusive | refuted |
+|---|---|---|---|
+| genuine drain, charge 0.36 still falling 0.12/hr, 2 loops | 25 | 5 | 0 |
+| genuine drain, charge 0.60 still falling 0.12/hr, 2 loops | 14 | 16 | 0 |
+| genuine drain, charge 0.36, 1 loop | 0 | 30 | 0 |
+| 3 dB step, reporting bias stopped at 0.20, 2 loops | 0 | 1 | 29 |
+| 3 dB step, bias still drifting -0.65 per 2 loops, 2 loops | 0 | 30 | 0 |
+| 2 dB step, reporting bias stopped at 0.40, 2 loops | 0 | 0 | 30 |
+
+Charge 0.36 is the state a four-loop 0.12-per-hour sag
+leaves behind, and its two-loop re-walk runs into the dark
+tail as the cell empties; confirmation still lands on 25 of
+30, against the re-walk reading `battery-sag` on its own on
+only 15 — the mean-residual leg carries the rest, since a
+dying beacon's mean is deep even when its noise reads
+`noisy`. Earlier in the drain (charge 0.60) the same re-walk
+confirms only 14 of 30: the reports predict about 1.95 dB,
+past the gate on every seed, but the RSSI corroborates on
+fewer than half, because the loss so far is shallower. That
+is the honest shape of the evidence — confirmation gets
+easier as the beacon dies, which is also when it matters
+least to be early. A one-loop re-walk confirms nothing and
+refutes nothing: its reports predict only about 1.1 dB,
+inside the middle band, so a short re-walk is a wasted walk
+rather than a wrong answer. On the step side, a stopped
+bias is refuted almost every time (the one inconclusive is
+a re-walk that itself reads `battery-sag` against flat
+reports, where the two sources disagree), and a bias that
+keeps drifting at its first-walk rate is never confirmed:
+saturating against zero holds its predicted further loss to
+about 1.2 dB, under the gate, so all 30 sit inconclusive —
+the fake cannot talk its way past a second walk, it can
+only stall. Seed 1 of the genuine two-loop, genuine
+one-loop, stopped-bias and still-drifting cells is pinned
+by tests.
+
+The limits are stated the same way. Confirmation needs
+telemetry on the re-walk: without reports it is
+inconclusive by construction, because a level step and a
+continuing fall are the same RSSI shape over one short walk
+— that is the whole lesson of the band. The telemetry leg
+is device-independent (the reports are the beacon's own),
+but the mean-residual leg assumes the second device reads
+RSSI on the same scale as the first; a device with a
+systematic offset shifts that leg, though not the
+re-walk-verdict leg or the refutation, which rests on the
+reports alone. And the middle band is real: a beacon
+caught early, a re-walk cut short, or a bias still
+drifting all land inconclusive, and the answer there is to
+walk it again, longer — the one remedy every version of
+this evidence has agreed on. What is left is plumbing the
+confirmation into the live track and its export, so a
+verdict and its re-walk travel together, and the sequence
+numbers `observe_battery` still lacks (v0.104.0), without
+which a report cannot be aligned with the readings around
+it when reporting is sparse.

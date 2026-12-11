@@ -15,7 +15,8 @@ from .deployment import (DEFAULT_LOSS_THRESHOLD_DB,
 from .engine import PositioningEngine
 from .filter import (MEASURED_MEASUREMENT_NOISE_M, KalmanFilter,
                      MovingAverageFilter)
-from .drift import DriftAlarm, DriftClassification, DriftMonitor
+from .drift import (DriftAlarm, DriftClassification, DriftMonitor,
+                    RewalkConfirmation, confirm_battery_sag)
 from .health import BeaconHealth, assess_beacon_health, healthy_beacons
 from .fingerprint import (FingerprintMap, MultiFloorFingerprintMap,
                           build_fingerprint_map,
@@ -68,7 +69,7 @@ from .validation import (DEFAULT_MAX_WORST_SEMI_MAJOR_M,
                          FloorLayoutVerdict, LayoutValidation,
                          validate_floor_layouts)
 
-__version__ = "0.104.0"
+__version__ = "0.105.0"
 
 __all__ = [
     "BatteryModel",
@@ -84,6 +85,8 @@ __all__ = [
     "DriftAlarm",
     "DriftClassification",
     "DriftMonitor",
+    "RewalkConfirmation",
+    "confirm_battery_sag",
     "BeaconForecast",
     "DeploymentPlan",
     "DEFAULT_LOSS_THRESHOLD_DB",
