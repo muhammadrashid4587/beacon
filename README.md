@@ -7404,3 +7404,74 @@ pinned by a test alongside the 4 dB step it protects. What
 is left is still a step-versus-ramp discriminator that
 separates a mid-walk step from a drain on the pair deltas
 themselves; the mean, in any of these forms, does not.
+
+## The pair deltas do not separate a step from a ramp
+
+The v0.98.0 notes left a step-versus-ramp discriminator on
+the pair deltas themselves as the thing that could let the
+raw route's mean gate relax from -1.5 dB to -1.0 dB. This
+version measured that discriminator on the population the
+relaxed gate would actually admit: the guard active, the
+verdict not already `battery-sag`, the post-restart mean in
+[-1.5, -1.0) dB, and at least one raw read passing its
+bars. On the genuine side that is eight walks (the 0.3 sag
+on two loops, seeds 37 and 43 in-sample and 106 and 166
+out; on three loops, seeds 3 and 12 in and 153 out — the
+five-loop cell is the same three walks, D dark after 96
+readings — and the 0.12-per-hour sag on three loops, seed
+189 out). On the fake side the canonical quiet, offset,
+moved, noisy and healthy cells admit nobody in the band,
+but a step grid does: 2, 3, 4 and 6 dB steps landing at a
+third, a half and two thirds of two- and three-loop walks
+admit 27 walks in the band (14 in-sample, 13 out; 22 on D
+itself, 5 on a healthy neighbour), against the eight
+genuine. Relaxing the gate is not a trade of a few seeds
+for a few seeds; in the band, steps outnumber drains
+three to one.
+
+Every discriminator read off the smoothed leave-one-out
+pair deltas was measured against that population, and
+none separates it. The slope of the delta against the
+later reading's place in the walk — a ramp's deltas
+deepen late, a step's dilute back to zero — is negative
+on 2 of 4 genuine walks in-sample and 4 of 4 out, but
+also on 9 of 14 fakes in and 7 of 13 out; at the
+classifier's 1.5-standard-error convention it keeps
+2 and 2 genuine and still admits 4 and 5 fakes. Fitting
+the two shapes to the deltas — a quadratic-loss ramp
+against the best step, its landing point free — the ramp
+wins on only 2 of 8 genuine walks, because a sag's loss
+is cliff-shaped enough that a step fits it too; penalising
+the step's extra parameter lets the ramp win 2 in and
+3 out, and admits 4 and 6 fakes with it. The long-gap
+pairs falling further than the short-gap pairs by the
+1.0 dB convention keeps 3 and 2 genuine and admits 4 and
+6 fakes. The thirds increments estimated from the pairs
+(first fall negative, second deeper) keep 2 and 1 and
+admit 3 and 3. Pairs whose earlier reading sits in the
+middle third falling past -1.0 dB keep 2 and 2 and admit
+7 and 4. The deltas' skewness being negative keeps 2 and
+4 and admits 6 and 5. The raw and wide-radius pairings
+separate no better. The best conjunction of sign rules
+found by searching them keeps 2 of the 8 genuine walks
+at zero fakes — a combination fitted to these 35 walks,
+not a convention, and it would recover less than the
+mean gate costs.
+
+The shape information is thin for a structural reason:
+the closest-earlier matching puts about four fifths of a
+genuine walk's earlier readings in the first third of the
+walk and almost none in the second half, so the pairs
+mostly compare a fresh reading against everything after
+it, and a step and a ramp write the same comparison. The
+pair deltas scatter about 4 dB around their mean on the
+genuine walks, so the slope and shape statistics rest on
+a handful of effective comparisons. So the mean gate
+stays at -1.5 dB and the band stays closed: seed 37's
+two-loop slow sag still reads `noisy`, and the 3 dB
+mid-walk step on seed 3, the 4 dB step a third in on
+seed 51 and the 4 dB step two thirds in on seed 59 still
+do not read `battery-sag` — pinned by a test. What is
+left is not a sharper statistic on these pairs; it is
+evidence the pairs do not carry, such as a longer walk
+or the beacon's own battery telemetry.

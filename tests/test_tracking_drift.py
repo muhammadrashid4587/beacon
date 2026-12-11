@@ -1306,6 +1306,45 @@ class LiveTrackerDriftTest(unittest.TestCase):
         by_id = {c.id: c for c in tracker.drift_classifications()}
         self.assertEqual(by_id["A"].verdict, "uncertain")
 
+    def test_raw_route_pair_deltas_do_not_separate_step_from_ramp(self):
+        # The pair-delta discriminator, measured (v0.99.0):
+        # relaxing the raw route's mean gate to -1.0 dB would
+        # admit eight genuine slow sags in the [-1.5, -1.0)
+        # band (four in-sample, four out) and 27 step walks
+        # from a 2-6 dB step grid landing a third, a half and
+        # two thirds into two- and three-loop walks (14 in,
+        # 13 out). No statistic read off the smoothed
+        # leave-one-out pair deltas separates them: the
+        # delta-versus-later-reading slope's sign admits
+        # 9/14 and 7/13 fakes, the quadratic-ramp-versus-
+        # best-step fit wins on only 2 of 8 genuine walks,
+        # and the best conjunction of sign rules keeps 2 of
+        # 8 genuine at zero fakes, a fit to those walks
+        # rather than a convention. The closest-earlier
+        # matching puts most earlier readings in the first
+        # third, so a step and a ramp write the same
+        # comparison. The gate stays at -1.5 dB and these
+        # verdicts stand: seed 37's two-loop slow sag reads
+        # noisy, and the band's step walks do not read
+        # battery-sag.
+        tracker, _ = _run(build_steps(37, 2, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "noisy")
+        for seed, loops, frac, db, want_d in (
+                (3, 3, 0.5, 3.0, "healthy"),
+                (51, 2, 0.33, 4.0, "healthy"),
+                (59, 2, 0.66, 4.0, "noisy")):
+            steps = simulate_walk(
+                rectangular_walk(20.0, 12.0, 10) * loops,
+                BEACONS, noise_db=2.0, seed=seed)
+            for step in steps[int(len(steps) * frac):]:
+                step["rssi"]["D"] -= db
+            tracker, _ = _run(steps)
+            by_id = {c.id: c
+                     for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, want_d,
+                             f"step seed {seed}")
+
 
 class TrackingDriftCliTest(unittest.TestCase):
     def test_demo_with_drift_has_empty_alarms(self):
