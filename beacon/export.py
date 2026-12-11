@@ -654,7 +654,11 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
     there too — and ``detrended_residual_std_db`` is the window's
     residual spread after removing its position pattern — a file
     written before v0.85.0 carries no detrended spread at all,
-    so it defaults to null there too.
+    so it defaults to null there too — and
+    ``battery_telemetry_loss_db`` is the RSSI loss increase the
+    reported battery decline predicts — a file written before
+    v0.100.0 carries no telemetry evidence at all, so it
+    defaults to null there too.
     """
     if raw is None:
         return []
@@ -710,6 +714,9 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
             "detrended_residual_std_db": (
                 None if c.get("detrended_residual_std_db") is None
                 else float(c["detrended_residual_std_db"])),
+            "battery_telemetry_loss_db": (
+                None if c.get("battery_telemetry_loss_db") is None
+                else float(c["battery_telemetry_loss_db"])),
         }
         for c in raw
     ]

@@ -27,6 +27,18 @@ Scenarios (beacon D, 2 dB RSSI noise, 120 s steps):
 - ``noisy``: 5 dB of extra Gaussian noise on D's readings.
 - ``healthy``: nothing wrong with any beacon.
 
+With ``telemetry`` given, each walk also feeds reported battery
+levels for every beacon through ``BatteryTelemetry`` (noise,
+whole-percent quantisation, dropouts) — the classifier reads the
+reports, never the true charge. The true trajectories are the
+scenario's own: a sagging D drains at its scenario rate from a
+full cell; every other beacon, and D in the fake scenarios,
+starts part-drained (0.85-0.90) and drains at a normal coin-cell
+rate (0.0001 per hour), so its predicted RSSI loss increase over
+the walk is near zero. The RSSI steps are the canonical ones
+either way, so a telemetry sweep and a plain sweep differ only
+in the evidence the classifier is given.
+
 Each walk runs through ``LiveTracker`` with a ``DriftMonitor``,
 exactly as the live track does, so the verdicts are the ones a
 ward would actually see — including the consensus-reference
@@ -44,7 +56,7 @@ import random
 import statistics
 from dataclasses import dataclass, field
 
-from .battery import BatteryModel
+from .battery import BatteryModel, BatteryTelemetry
 from .beacon import Beacon
 from .drift import DriftMonitor
 from .engine import PositioningEngine
@@ -64,6 +76,10 @@ OFFSET_DB = 8.0
 MOVED_D = (5.0, 7.0)
 EXTRA_NOISE_DB = 5.0
 TARGET_BEACON = "D"
+#: A healthy beacon's drain — about a year on a coin cell.
+NORMAL_DRAIN_PER_HOUR = 0.0001
+#: Where a non-sagging beacon's charge starts in telemetry runs.
+TELEMETRY_INITIAL = {"A": 0.90, "B": 0.88, "C": 0.92, "D": 0.85}
 
 #: The scenarios the README's sweep tables report.
 CANONICAL_SCENARIOS = (
@@ -159,9 +175,54 @@ class WalkResult:
         return self.verdicts[TARGET_BEACON]
 
 
-def run_walk(seed: int, loops: int, scenario: str) -> WalkResult:
+def build_telemetry(seed: int, loops: int, scenario: str,
+                    telemetry: BatteryTelemetry
+                    ) -> list[dict[str, float] | None]:
+    """Reported battery levels per step for ``scenario``.
+
+    One dict (or None, when every report dropped) per step,
+    aligned with ``build_steps``. The reporting rng is seeded
+    from the walk seed, so a telemetry sweep is reproducible
+    and independent of the RSSI noise draws. A beacon at or
+    below its cutoff reports nothing — a dark beacon does not
+    advertise.
+    """
+    if scenario not in ALL_SCENARIOS:
+        raise ValueError(f"unknown scenario: {scenario!r}")
+    models = {}
+    for beacon_id, initial in TELEMETRY_INITIAL.items():
+        if beacon_id == TARGET_BEACON and scenario == "slow-sag":
+            models[beacon_id] = BatteryModel(
+                drain_rate_per_hour=SAG_DRAIN_PER_HOUR)
+        elif (beacon_id == TARGET_BEACON
+              and scenario == "slow-sag-0.12"):
+            models[beacon_id] = BatteryModel(
+                drain_rate_per_hour=SURVIVING_SAG_DRAIN_PER_HOUR)
+        else:
+            models[beacon_id] = BatteryModel(
+                initial=initial,
+                drain_rate_per_hour=NORMAL_DRAIN_PER_HOUR)
+    rng = random.Random(seed + 2000)
+    reports: list[dict[str, float] | None] = []
+    for i in range(loops * len(walk_path(1))):
+        step_reports: dict[str, float] = {}
+        for beacon_id, model in models.items():
+            level = model.level_at(i * STEP_SECONDS)
+            if model.is_dark(level):
+                continue
+            reported = telemetry.report(level, rng)
+            if reported is not None:
+                step_reports[beacon_id] = reported
+        reports.append(step_reports or None)
+    return reports
+
+
+def run_walk(seed: int, loops: int, scenario: str,
+             telemetry: BatteryTelemetry | None = None) -> WalkResult:
     """Run one walk through the live tracker and classify it."""
     steps = build_steps(seed, loops, scenario)
+    reports = (build_telemetry(seed, loops, scenario, telemetry)
+               if telemetry is not None else [None] * len(steps))
     beacons = default_beacons()
     monitor = DriftMonitor(beacons)
     tracker = LiveTracker(PositioningEngine(beacons),
@@ -175,7 +236,7 @@ def run_walk(seed: int, loops: int, scenario: str) -> WalkResult:
 
     monitor.reset_long_history = counted_reset
     for i, step in enumerate(steps):
-        tracker.feed(step["rssi"], float(i))
+        tracker.feed(step["rssi"], float(i), battery=reports[i])
     return WalkResult(
         seed=seed,
         loops=loops,
@@ -233,7 +294,8 @@ class SweepResult:
 
 
 def run_drift_sweep(loops_list: list[int], seeds: range,
-                    scenarios: tuple[str, ...] = CANONICAL_SCENARIOS
+                    scenarios: tuple[str, ...] = CANONICAL_SCENARIOS,
+                    telemetry: BatteryTelemetry | None = None
                     ) -> SweepResult:
     """Run every scenario on every loop count over ``seeds``.
 
@@ -260,7 +322,7 @@ def run_drift_sweep(loops_list: list[int], seeds: range,
             fake_sags: dict[str, int] = {}
             restart_counts: list[int] = []
             for seed in seed_list:
-                walk = run_walk(seed, loops, scenario)
+                walk = run_walk(seed, loops, scenario, telemetry=telemetry)
                 verdicts[walk.verdict_d] = \
                     verdicts.get(walk.verdict_d, 0) + 1
                 if TARGET_BEACON in walk.alarming:
@@ -328,6 +390,7 @@ __all__ = [
     "VERDICTS",
     "WalkResult",
     "build_steps",
+    "build_telemetry",
     "default_beacons",
     "format_sweep_table",
     "run_drift_sweep",

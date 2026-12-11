@@ -140,6 +140,13 @@ library, no dependencies, no BLE hardware needed.
   — so a walk with a draining beacon shows the error growing
   while the beacon is dying, and the battery level rides on the
   live positions and the exported track rows.
+- Battery telemetry as drift evidence: reported battery levels
+  (noisy, whole-percent, sometimes dropped — never the true
+  charge) feed the drift monitor, which converts the reported
+  decline into the RSSI loss it predicts; a decline predicting
+  at least 1.5 dB of loss lets the raw route read its mean gate
+  at -1.0 dB, separating a drain from a step change in the band
+  where the pair deltas cannot.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -7475,3 +7482,111 @@ do not read `battery-sag` — pinned by a test. What is
 left is not a sharper statistic on these pairs; it is
 evidence the pairs do not carry, such as a longer walk
 or the beacon's own battery telemetry.
+
+## Battery telemetry separates the step from the drain
+
+The v0.99.0 notes ended with evidence the pair deltas do not
+carry: a longer walk, or the beacon's own battery telemetry.
+This version ships the telemetry. Many BLE beacons broadcast a
+battery percentage (or a supply voltage a gateway converts to
+one) in their advertisement, and the live tracker already
+accepted reported levels — it just never showed them to the
+drift monitor. Now it does: `LiveTracker.feed(..., battery=...)`
+forwards reports to `DriftMonitor.observe_battery` at feed time
+(telemetry is tied to no position reference, so it is never held
+for the consensus to settle and never restarted when the
+reference changes hands), and the classification carries the
+evidence as `battery_telemetry_loss_db`.
+
+The monitor does not gate on the reported decline directly. It
+converts it to the RSSI loss increase that decline predicts
+under the battery model — loss grows with the square of the
+charge used, so a level falling 0.40 to 0.27 predicts about
+1.0 dB while 1.00 to 0.87 predicts almost none — comparing the
+mean of the first five reports with the last five, so reporting
+noise averages down and a constant reporting bias cancels. Only
+when that predicted increase reaches 1.5 dB — the mean gate's
+own magnitude, so telemetry alone predicts weakening past the
+gate the mean could not show — does the raw route read its mean
+gate at -1.0 dB instead of -1.5 dB. The pair bars do not move.
+With no reports, fewer than ten reports, or a predicted increase
+under 1.5 dB, nothing changes at all: every pinned tally stands
+exactly. The simulator's true charge is deliberately never fed
+as telemetry — `BatteryTelemetry` models the report (2
+percentage points of noise, whole-percent quantisation, dropouts
+configurable), and the sweep harness feeds reports for every
+beacon, the fake scenarios' D included, starting part-drained
+and draining at a normal coin-cell rate.
+
+```python
+from beacon import BatteryTelemetry
+from beacon.sweep import run_walk
+
+run_walk(37, 2, "slow-sag").verdict_d            # "noisy"
+run_walk(37, 2, "slow-sag",
+         telemetry=BatteryTelemetry()).verdict_d  # "battery-sag"
+```
+
+```sh
+python3 -m beacon.cli --drift-sweep --sweep-loops 2,3 \
+    --sweep-seeds 1-100 --sweep-telemetry
+```
+
+Measured behaviour (v0.100.0): on the 0.3-per-hour sag the
+predicted increase is 3.34 to 3.72 dB on two loops and 4.83 to
+5.44 dB on three, over seeds 1-200 — always past the telemetry
+gate — so the telemetry tally is exactly the relaxed-gate tally
+v0.98.0 measured and rejected on pair evidence alone: the slow
+sag rises 11/15 to 13/17 on two loops and 62/58 to 64/59 on
+three, recovering seven of the eight band walks v0.99.0 named
+(seeds 37, 43, 106, 166 on two loops; 3, 12, 153 on three).
+The eighth, seed 189's 0.12-per-hour sag, is not recovered, and
+neither is any other seed in that cell: over three loops the
+0.12 sag's predicted increase is only 1.12 to 1.46 dB, under
+the gate on every seed, so the cell stands at 2/7 and seed 189
+still reads `noisy` — pinned by a test. A slower drain needs a
+longer walk for its telemetry to speak, the same shape of limit
+as the pair evidence, one route over.
+
+On the fake side the gate never opens. Across the quiet-step,
+steady-offset, moved, noisy and healthy scenarios, seeds 1-200,
+two, three and five loops, the largest predicted increase on
+any beacon is 0.06 dB — a normally draining battery predicts
+essentially no loss over a walk, and reporting noise cannot
+fake 1.5 dB of it through five-report means. So telemetry adds
+zero fake sags on every canonical cell, by construction rather
+than by tally: the verdicts are the plain verdicts, including
+the v0.99.0 step examples (3 dB mid-walk on seed 3, 4 dB a third
+in on seed 51, 4 dB two thirds in on seed 59), which stay
+not-`battery-sag` with normal telemetry reporting throughout —
+also pinned. The seven recovered band walks stay recovered
+under coarse telemetry too: 5 points of noise, 5-percent
+quantisation and 50% dropout together still recover 7/7,
+because the predicted increase sits so far past the gate that
+reporting error cannot pull it back.
+
+The confounders were measured on two-loop walks, seeds 1-20,
+each a 4 dB step halfway with a battery story on top. An aging
+battery (starting at 0.40, draining 0.05 per hour, predicted
+increase 0.88 to 1.15 dB — under the gate) reads `battery-sag`
+on 11 of 20 with telemetry and 11 without: those calls come
+from the other routes, where the step plus the battery's real
+RSSI loss already looks like a drain, and telemetry neither
+adds nor repairs them. A faster-aging battery (0.08 per hour,
+predicted 1.55 to 1.86 dB, gate open) reads 13 of 20 either
+way — there the drain is genuinely writing over a dB of the
+decline, so the single verdict is partly true whatever it
+names. And a reporting bias that drifts -0.45 over the walk on
+a healthy part-drained beacon (predicted 1.83 to 2.00 dB, gate
+open on a lie) adds no fake in the sample — 3 of 20 read
+`battery-sag` with and without telemetry — but that is the
+sample, not a guarantee: a drifting bias that opens the gate
+on a band walk would fake the call, and nothing in the reports
+themselves can tell a drifting bias from a draining cell. That
+is the honest price of the new evidence source, stated plainly:
+telemetry is trusted exactly where the pairs were silent, so a
+beacon that lies about its battery can lie its way into a sag
+verdict. What it cannot do is fake one quietly — the verdict's
+reason and `battery_telemetry_loss_db` say when telemetry
+carried the call, so a ward can check the beacon that claimed
+to be dying.

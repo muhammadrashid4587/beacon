@@ -34,6 +34,16 @@ towards it.
   noise (3 dB by default — a dying radio is a noisy radio). The
   extra noise grows linearly with the charge used.
 
+``BatteryTelemetry`` is what a beacon *reports* about that charge
+— many BLE beacons broadcast a battery percentage (or a supply
+voltage a gateway converts to one) in their advertisement. A
+report is not the true level: it is estimated from a loaded cell
+voltage, so it carries noise, it is quantised to whole percent,
+and some advertisements are simply missed. The drift classifier
+reads reports, never the true level, so the measurement has to
+model the reporting error or it would credit the classifier with
+ground truth no deployment has.
+
 Pure standard library, no dependencies.
 """
 
@@ -134,3 +144,52 @@ class BatteryModel:
         if noise:
             degraded += rng.gauss(0.0, noise)
         return degraded
+
+
+@dataclass(frozen=True)
+class BatteryTelemetry:
+    """How a beacon reports its charge: noisy, quantised, lossy.
+
+    ``noise`` is the standard deviation of the reporting error as
+    a fraction of full charge (0.02 — two percentage points — by
+    default, a voltage-derived estimate under varying load).
+    ``quantum`` is the reporting resolution (0.01, whole percent).
+    ``dropout`` is the probability a given report is missed
+    entirely. ``report(level, rng)`` returns the reported level
+    in [0, 1], or None when the report is dropped. A constant
+    reporting bias is deliberately not a parameter: it cancels
+    in any start-versus-end comparison, which is the only way
+    the classifier reads telemetry. A bias that *drifts* over
+    the walk does not cancel, and no parameter here pretends
+    otherwise — that failure is measured in the README notes,
+    not modelled away.
+    """
+
+    noise: float = 0.02
+    quantum: float = 0.01
+    dropout: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.noise < 0:
+            raise ValueError(
+                f"noise must not be negative: got {self.noise}")
+        if self.quantum <= 0:
+            raise ValueError(
+                f"quantum must be positive: got {self.quantum}")
+        if not 0.0 <= self.dropout < 1.0:
+            raise ValueError(
+                f"dropout must be in [0, 1): got {self.dropout}")
+
+    def report(self, level: float,
+               rng: random.Random) -> float | None:
+        """The reported level for a true ``level``, or None."""
+        if not 0.0 <= level <= 1.0:
+            raise ValueError(
+                f"level must be in [0, 1]: got {level}")
+        if self.dropout and rng.random() < self.dropout:
+            return None
+        reported = level
+        if self.noise:
+            reported += rng.gauss(0.0, self.noise)
+        reported = round(reported / self.quantum) * self.quantum
+        return min(1.0, max(0.0, reported))

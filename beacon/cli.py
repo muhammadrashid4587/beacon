@@ -31,7 +31,7 @@ import statistics
 import sys
 from datetime import datetime
 
-from .battery import BatteryModel
+from .battery import BatteryModel, BatteryTelemetry
 from .beacon import Beacon
 from .deployment import (DEFAULT_LOSS_THRESHOLD_DB,
                          DEFAULT_NOISE_THRESHOLD_DB, DeploymentPlan,
@@ -243,7 +243,10 @@ def run_drift_sweep_cli(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    result = run_drift_sweep(loops, seeds, scenarios)
+    result = run_drift_sweep(
+        loops, seeds, scenarios,
+        telemetry=BatteryTelemetry() if args.sweep_telemetry
+        else None)
     print(format_sweep_table(result))
     if args.sweep_json is not None:
         write_sweep_json(result, args.sweep_json)
@@ -489,6 +492,11 @@ def main(argv=None) -> int:
                         "moved-7m, noisy, healthy, plus the "
                         "slow-sag-0.12 probe (default: the six "
                         "canonical scenarios)")
+    parser.add_argument("--sweep-telemetry", action="store_true",
+                        help="with --drift-sweep, feed reported "
+                        "battery levels (noisy, whole-percent) "
+                        "for every beacon, so the classifier "
+                        "reads telemetry as well as RSSI")
     parser.add_argument("--sweep-json", default=None, metavar="PATH",
                         help="with --drift-sweep, also write the "
                         "tallies as JSON to PATH for the README's "
@@ -561,9 +569,11 @@ def main(argv=None) -> int:
     if (args.sweep_loops != "1,2,3,4,5"
             or args.sweep_seeds != "1-100"
             or args.sweep_scenarios != ",".join(CANONICAL_SCENARIOS)
-            or args.sweep_json is not None):
-        parser.error("--sweep-loops, --sweep-seeds, --sweep-scenarios "
-                     "and --sweep-json need --drift-sweep")
+            or args.sweep_json is not None
+            or args.sweep_telemetry):
+        parser.error("--sweep-loops, --sweep-seeds, --sweep-scenarios, "
+                     "--sweep-telemetry and --sweep-json need "
+                     "--drift-sweep")
 
     if args.validate_layout:
         validation = validate_floor_layouts(

@@ -277,6 +277,27 @@ the early shallow pairs, while the last third — the same
 third the late-decline gate reads — measures it where it
 is largest (see the README v0.96.0 notes).
 
+The raw route's mean gate is where the pair evidence runs out:
+relaxing it from -1.5 dB to -1.0 dB recovers genuine sags, but
+in that band step changes outnumber drains three to one and no
+statistic on the pair deltas separates them (see the README
+v0.98.0 and v0.99.0 notes). What separates them is evidence the
+pairs do not carry — the beacon's own battery telemetry. When
+the monitor is fed reported battery levels (``observe_battery``,
+or ``battery=`` on the live tracker's feed), it converts the
+reported decline into the RSSI loss that decline predicts under
+the battery model — the loss grows with the square of the charge
+used, so a level falling from 0.40 to 0.27 predicts only about
+1.0 dB while the same fall from 1.00 to 0.87 predicts almost
+none — and only when that predicted increase reaches 1.5 dB,
+the mean gate's own magnitude, does the raw route read its mean
+gate at -1.0 dB instead. The pair bars do not move, and without
+telemetry nothing changes at all: every pinned tally stands.
+Telemetry is read as a start-versus-end comparison (the mean of
+the first five reports against the last five), so a constant
+reporting bias cancels; a bias that drifts over the walk does
+not, and is a measured limit, not a modelled one.
+
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
 default walk, 7.6 m on a doubled loop, 3.8 m on a quadrupled one.
@@ -521,6 +542,26 @@ RAW_REVISIT_WIDE_RADIUS_M = 1.5
 # even considered — a sag only ever weakens, so a beacon reading
 # louder on average cannot be sagging.
 SAG_MEAN_MAX_DB = -1.5
+
+# Battery telemetry: the one evidence source that separates a
+# step from a drain in the raw route's mean-gate band (see the
+# module docstring and the README v0.100.0 notes). The reported
+# level's decline is converted to the RSSI loss increase it
+# predicts under the battery model (loss = max loss times the
+# square of the charge used); when that predicted increase
+# reaches 1.5 dB — the mean gate's own magnitude, so telemetry
+# alone predicts weakening past the gate the mean could not
+# show — the raw route reads its mean gate at -1.0 dB, the
+# magnitude the revisit-delta bar already uses. Below that, or
+# with no telemetry at all, the gate stays at -1.5 dB exactly.
+# The start and end levels are means of the first and last five
+# reports (the monitor's minimum-samples convention), so
+# reporting noise and whole-percent quantisation average down
+# and a constant reporting bias cancels.
+TELEMETRY_PREDICTED_LOSS_MIN_DB = 1.5
+TELEMETRY_RELAXED_MEAN_MAX_DB = -1.0
+TELEMETRY_EDGE_REPORTS = 5
+DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
 # this many standard errors from zero, to call a decline real.
@@ -1381,6 +1422,7 @@ class DriftClassification:
     long_history_readings: int | None = None
     window_span_m: float | None = None
     detrended_residual_std_db: float | None = None
+    battery_telemetry_loss_db: float | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output, the exported
@@ -1406,7 +1448,10 @@ class DriftClassification:
         first carried how much ground the window covers, and
         ``detrended_residual_std_db`` is null when the
         classification was written before v0.85.0, which first
-        carried the spread after removing the position pattern."""
+        carried the spread after removing the position pattern,
+        and ``battery_telemetry_loss_db`` is null when fewer than
+        ten battery reports were fed or the classification was
+        written before v0.100.0, which first carried it."""
         return {
             "id": self.id,
             "floor": self.floor,
@@ -1431,6 +1476,8 @@ class DriftClassification:
             "long_history_readings": self.long_history_readings,
             "window_span_m": self.window_span_m,
             "detrended_residual_std_db": self.detrended_residual_std_db,
+            "battery_telemetry_loss_db":
+                self.battery_telemetry_loss_db,
         }
 
 
@@ -1483,6 +1530,10 @@ class DriftMonitor:
     the short window's readings cannot settle, while the alarm and
     the noisy verdict keep reading the short window. It must be at
     least ``window`` and at most ``history``.
+    ``battery_max_rssi_loss_db`` is the battery model's loss at
+    an empty cell (6 dB by default, matching ``BatteryModel``),
+    used to convert a reported battery decline into the RSSI
+    loss it predicts — see ``observe_battery``.
     """
 
     def __init__(self, beacons: list[Beacon],
@@ -1497,7 +1548,9 @@ class DriftMonitor:
                  revisit_radius_m: float = DEFAULT_REVISIT_RADIUS_M,
                  floor_height_m: float = DEFAULT_FLOOR_HEIGHT_M,
                  floor_attenuation_db: float = DEFAULT_FLOOR_ATTENUATION_DB,
-                 long_window: int | None = None):
+                 long_window: int | None = None,
+                 battery_max_rssi_loss_db: float =
+                 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB):
         if not beacons:
             raise ValueError("drift monitor needs at least one beacon")
         if window < 1:
@@ -1540,6 +1593,10 @@ class DriftMonitor:
             raise ValueError(
                 "long_window cannot exceed history: "
                 f"got long_window={long_window}, history={history}")
+        if battery_max_rssi_loss_db <= 0:
+            raise ValueError(
+                "battery_max_rssi_loss_db must be positive: got "
+                f"{battery_max_rssi_loss_db}")
         self._beacons = {b.id: b for b in beacons}
         self._window = window
         self._window_unit = window_unit
@@ -1553,6 +1610,14 @@ class DriftMonitor:
         self._revisit_radius_m = revisit_radius_m
         self._floor_height_m = floor_height_m
         self._floor_attenuation_db = floor_attenuation_db
+        self._battery_max_rssi_loss_db = battery_max_rssi_loss_db
+        # Reported battery levels per beacon, in arrival order.
+        # Telemetry is not tied to a floor or a reference — the
+        # beacon reports its own charge — so no restart ever
+        # clears it; only reset() does. Bounded by the history
+        # length like every other per-beacon record.
+        self._battery_reports: dict[str, deque[float]] = {
+            b.id: deque(maxlen=history) for b in beacons}
         # (sequence, x, y, floor, residual) per beacon per floor: the
         # rolling window for the alarm and the classification — one
         # window per floor, so the verdict on a multi-floor walk
@@ -1721,10 +1786,61 @@ class DriftMonitor:
             self._raw_history[beacon_id].append(
                 (self._seq, x, y, floor, observed))
 
+    def observe_battery(self, battery: dict[str, float]) -> None:
+        """Feed reported battery levels: ``{beacon_id: level}``.
+
+        Levels are fractions of full charge in [0, 1], as the
+        beacon reports them — noisy and quantised is fine, the
+        classifier averages the first and last few reports.
+        Unknown beacon ids are ignored rather than failing the
+        stream, the same convention as ``observe``; a level
+        outside [0, 1] is a malformed report and raises.
+        """
+        for beacon_id, level in battery.items():
+            if beacon_id not in self._beacons:
+                continue
+            if not 0.0 <= level <= 1.0:
+                raise ValueError(
+                    f"battery level must be in [0, 1]: got {level} "
+                    f"for beacon {beacon_id!r}")
+            self._battery_reports[beacon_id].append(level)
+
+    def battery_telemetry_loss_db(self, beacon_id: str
+                                  ) -> float | None:
+        """RSSI loss increase the reported decline predicts, dB.
+
+        The mean of the first ``TELEMETRY_EDGE_REPORTS`` reports
+        against the mean of the last that many, converted through
+        the battery model: loss grows with the square of the
+        charge used, so the predicted increase is
+        ``max_loss * ((1 - end)^2 - (1 - start)^2)``. Negative
+        when the reported level rose (a swapped cell, or noise).
+        None when fewer than twice the edge count of reports were
+        fed — no start-versus-end comparison exists yet.
+        """
+        if beacon_id not in self._beacons:
+            raise ValueError(f"unknown beacon: {beacon_id!r}")
+        reports = list(self._battery_reports[beacon_id])
+        edge = TELEMETRY_EDGE_REPORTS
+        if len(reports) < 2 * edge:
+            return None
+        start = _mean(reports[:edge])
+        end = _mean(reports[-edge:])
+        return self._battery_max_rssi_loss_db * (
+            (1.0 - end) ** 2 - (1.0 - start) ** 2)
+
     def feed(self, step: dict) -> None:
         """Feed one simulator step: ``{"true": (x, y[, floor]),
-        "rssi": {...}}``."""
+        "rssi": {...}}``, plus ``"battery_reports"`` when the
+        step carries reported battery levels. The simulator's
+        ``"battery"`` entry is the *true* charge — ground truth
+        no deployment sees — so it is deliberately not fed as
+        telemetry; a caller modelling reports puts them under
+        ``"battery_reports"`` (see ``BatteryTelemetry``)."""
         self.observe(step["true"], step["rssi"])
+        reports = step.get("battery_reports")
+        if reports:
+            self.observe_battery(reports)
 
     def reset(self) -> None:
         """Forget every reading — the rolling windows, the long
@@ -1742,6 +1858,8 @@ class DriftMonitor:
         for raw_history in self._raw_history.values():
             raw_history.clear()
         self._raw_vectors.clear()
+        for reports in self._battery_reports.values():
+            reports.clear()
         self._long_history_restarted.clear()
         self._seq = 0
 
@@ -1850,7 +1968,8 @@ class DriftMonitor:
             revisit_radius_m=self._revisit_radius_m,
             floor_height_m=self._floor_height_m,
             floor_attenuation_db=self._floor_attenuation_db,
-            long_window=self._long_window)
+            long_window=self._long_window,
+            battery_max_rssi_loss_db=self._battery_max_rssi_loss_db)
 
     def status(self, beacon_id: str, floor: int | None = None
                ) -> DriftAlarm | None:
@@ -2322,9 +2441,30 @@ class DriftMonitor:
         # leave-one-out positions and smooth them. The verdicts
         # are identical; the reads are simply not computed for
         # a beacon the mean gate already excludes (see the
-        # README v0.97.0 notes).
-        if long_mean >= SAG_MEAN_MAX_DB:
+        # README v0.97.0 notes). The gate itself relaxes to
+        # -1.0 dB only on telemetry evidence: a reported decline
+        # predicting at least 1.5 dB of loss increase. Without
+        # reports — or with reports predicting less — the gate
+        # is the -1.5 dB it always was, checked first either way.
+        telemetry_loss = self.battery_telemetry_loss_db(beacon_id)
+        mean_gate = SAG_MEAN_MAX_DB
+        if (telemetry_loss is not None
+                and telemetry_loss
+                >= TELEMETRY_PREDICTED_LOSS_MIN_DB):
+            mean_gate = TELEMETRY_RELAXED_MEAN_MAX_DB
+        if long_mean >= mean_gate:
             return None
+        # When the verdict rests on the relaxed gate, the reason
+        # says so — a reader must be able to tell which evidence
+        # carried the call.
+        telemetry_note = ""
+        if (mean_gate != SAG_MEAN_MAX_DB
+                and long_mean >= SAG_MEAN_MAX_DB):
+            telemetry_note = (
+                f", and its reported battery decline predicts "
+                f"{telemetry_loss:.2f} dB of RSSI loss increase "
+                f"— the telemetry separates the drain from a "
+                f"step the pair deltas cannot")
         (raw_delta, raw_delta_se, raw_pairs,
          _raw_distinct) = self._raw_revisit_delta(beacon_id, floor)
         if (raw_pairs >= 5
@@ -2332,7 +2472,7 @@ class DriftMonitor:
                 and raw_delta_se is not None
                 and raw_delta < SAG_DELTA_MAX_DB
                 and raw_delta < SAG_DELTA_MIN_T * raw_delta_se
-                and long_mean < SAG_MEAN_MAX_DB):
+                and long_mean < mean_gate):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{raw_delta:.2f} dB over the whole walk "
@@ -2341,7 +2481,7 @@ class DriftMonitor:
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
-                f"touched")
+                f"touched{telemetry_note}")
         (wide_delta, wide_delta_se, wide_pairs,
          _wide_distinct) = self._raw_revisit_delta(
              beacon_id, floor, RAW_REVISIT_WIDE_RADIUS_M)
@@ -2350,7 +2490,7 @@ class DriftMonitor:
                 and wide_delta_se is not None
                 and wide_delta < SAG_DELTA_MAX_DB
                 and wide_delta < SAG_DELTA_MIN_T * wide_delta_se
-                and long_mean < SAG_MEAN_MAX_DB):
+                and long_mean < mean_gate):
             return (
                 f"the raw RSSI at revisited spots within "
                 f"{RAW_REVISIT_WIDE_RADIUS_M:.1f} m fell "
@@ -2360,7 +2500,7 @@ class DriftMonitor:
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
-                f"touched")
+                f"touched{telemetry_note}")
         loo_positions = self._loo_positions(beacon_id, floor)
         (loo_delta, loo_delta_se, loo_pairs,
          _loo_distinct) = self._loo_raw_revisit_delta(
@@ -2370,7 +2510,7 @@ class DriftMonitor:
                 and loo_delta_se is not None
                 and loo_delta < SAG_DELTA_MAX_DB
                 and loo_delta < SAG_DELTA_MIN_T * loo_delta_se
-                and long_mean < SAG_MEAN_MAX_DB):
+                and long_mean < mean_gate):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{loo_delta:.2f} dB over the whole walk "
@@ -2380,7 +2520,7 @@ class DriftMonitor:
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
-                f"touched")
+                f"touched{telemetry_note}")
         (smooth_delta, smooth_delta_se, smooth_pairs,
          _smooth_distinct) = self._loo_raw_revisit_delta(
              beacon_id, floor, smoothed=True,
@@ -2390,7 +2530,7 @@ class DriftMonitor:
                 and smooth_delta_se is not None
                 and smooth_delta < SAG_DELTA_MAX_DB
                 and smooth_delta < SAG_DELTA_MIN_T * smooth_delta_se
-                and long_mean < SAG_MEAN_MAX_DB):
+                and long_mean < mean_gate):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{smooth_delta:.2f} dB over the whole walk "
@@ -2401,7 +2541,7 @@ class DriftMonitor:
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
-                f"touched")
+                f"touched{telemetry_note}")
         (geom_delta, geom_delta_se, geom_pairs,
          geom_distinct) = self._loo_raw_revisit_delta(
              beacon_id, floor, smoothed=True,
@@ -2412,7 +2552,7 @@ class DriftMonitor:
                 and geom_delta_se is not None
                 and geom_delta < SAG_DELTA_MAX_DB
                 and geom_delta < SAG_DELTA_MIN_T * geom_delta_se
-                and long_mean < SAG_MEAN_MAX_DB):
+                and long_mean < mean_gate):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{geom_delta:.2f} dB over the whole walk "
@@ -2425,7 +2565,7 @@ class DriftMonitor:
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
-                f"touched")
+                f"touched{telemetry_note}")
         (late_delta, late_delta_se, late_pairs,
          late_distinct) = self._loo_raw_revisit_delta(
              beacon_id, floor, smoothed=True,
@@ -2436,7 +2576,7 @@ class DriftMonitor:
                 and late_delta_se is not None
                 and late_delta < SAG_DELTA_MAX_DB
                 and late_delta < SAG_DELTA_MIN_T * late_delta_se
-                and long_mean < SAG_MEAN_MAX_DB):
+                and long_mean < mean_gate):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{late_delta:.2f} dB in the last third of "
@@ -2448,7 +2588,7 @@ class DriftMonitor:
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
-                f"touched")
+                f"touched{telemetry_note}")
         return None
 
     def classify(self, beacon_id: str, floor: int | None = None
@@ -2483,6 +2623,8 @@ class DriftMonitor:
                 time_slope_db_per_step=0.0, time_correlation=0.0,
                 revisit_delta_db=None, revisit_pairs=0, samples=0,
                 long_history_readings=0, window_span_m=None,
+                battery_telemetry_loss_db=(
+                    self.battery_telemetry_loss_db(beacon_id)),
                 reason=f"beacon unheard on floor {floor} — no "
                        "readings to classify")
         residuals = [entry[4] for entry in window]
@@ -2637,7 +2779,9 @@ class DriftMonitor:
                 acceleration_db_per_step=acceleration,
                 long_history_readings=len(long_window),
                 window_span_m=window_span_m,
-                detrended_residual_std_db=detrended_std)
+                detrended_residual_std_db=detrended_std,
+                battery_telemetry_loss_db=(
+                    self.battery_telemetry_loss_db(beacon_id)))
 
         if samples < self._min_samples:
             # A window shorter than the minimum blocks the routes

@@ -717,7 +717,10 @@ class LiveTracker:
         reading's timestamp in seconds. ``battery`` maps beacon id
         to its reported battery level (0 to 1) at this reading,
         when the readings carry battery state — the levels are
-        attached to the live position, and a beacon that goes dark
+        attached to the live position, fed to the drift monitor
+        as telemetry (the evidence that separates a draining
+        battery from a step change in the raw route's mean-gate
+        band), and a beacon that goes dark
         with an exhausted level is excluded with the battery named
         as the cause. Unknown beacon ids are ignored rather than
         failing the stream. Timestamps must not go backwards: a
@@ -749,6 +752,13 @@ class LiveTracker:
             for beacon_id, level in battery.items():
                 if beacon_id in self.engine.beacons:
                     self._battery[beacon_id] = level
+            if self._drift_monitor is not None:
+                # Telemetry is the beacon's own report, tied to
+                # no position reference, so it is fed at once —
+                # not held with the steps waiting for the
+                # consensus reference to settle, and never
+                # restarted when that reference changes hands.
+                self._drift_monitor.observe_battery(battery)
         heard_now = set()
         for beacon_id, value in rssi.items():
             if beacon_id not in self.engine.beacons:

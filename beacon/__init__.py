@@ -5,7 +5,7 @@ the positioning engine works on RSSI observations, and a simulator
 generates noisy RSSI readings from a true path for testing.
 """
 
-from .battery import BatteryModel
+from .battery import BatteryModel, BatteryTelemetry
 from .beacon import Beacon
 from .calibration import calibrate_beacon, calibrate_survey, fit_path_loss
 from .deployment import (DEFAULT_LOSS_THRESHOLD_DB,
@@ -68,10 +68,11 @@ from .validation import (DEFAULT_MAX_WORST_SEMI_MAJOR_M,
                          FloorLayoutVerdict, LayoutValidation,
                          validate_floor_layouts)
 
-__version__ = "0.99.0"
+__version__ = "0.100.0"
 
 __all__ = [
     "BatteryModel",
+    "BatteryTelemetry",
     "Beacon",
     "PositioningEngine",
     "MovingAverageFilter",
