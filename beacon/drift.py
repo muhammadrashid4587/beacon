@@ -228,7 +228,20 @@ moved — and the raw side is what separates them: a step
 has almost no revisits to compare on one loop, and on
 three its post-restart level does not read weak, so the
 mean gate keeps it out, while a genuine decline falls at
-the same spot across loops.
+the same spot across loops. When neither the monitor's own
+radius nor the wider 1.5 m read finds the decline, the same
+gate is read a third way: the pairing positions are
+recomputed from the *other* beacons' raw levels alone,
+leaving the beacon under test out of its own position
+estimate, at the monitor's own radius. The live track's
+estimates err by metres and include the sagging beacon
+itself, so they drift as it drains and keep true revisits
+apart; the other beacons do not drain with it, so their
+geometry still pairs the same spot across loops. Pairing
+by the other beacons' levels without geometry fakes
+everywhere, and recomputing with the target included
+drifts with the drain — leaving the target out is what
+separates them (see the README v0.93.0 notes).
 
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
@@ -383,7 +396,8 @@ from dataclasses import dataclass
 
 from .beacon import Beacon
 from .health import DEFAULT_DRIFT_THRESHOLD_DB
-from .rssi import distance_to_rssi
+from .rssi import distance_to_rssi, rssi_to_distance
+from .trilateration import trilaterate
 
 DEFAULT_WINDOW = 20
 DEFAULT_MIN_SAMPLES = 5
@@ -1543,6 +1557,16 @@ class DriftMonitor:
         # with none.
         self._raw_history: dict[str, deque[tuple[int, float, float, int, float]]] = {
             b.id: deque(maxlen=history) for b in beacons}
+        # The full raw RSSI vector per reading — (sequence, floor,
+        # {beacon_id: observed dBm}) — kept alongside the raw
+        # histories and, like them, never restarted. It is what
+        # the raw route's third read pairs on: positions
+        # recomputed from the other beacons' levels alone,
+        # leaving the beacon under test out of its own estimate
+        # (see _loo_raw_revisit_delta). Bounded by the same
+        # history length, cleared by reset().
+        self._raw_vectors: deque[tuple[int, int, dict[str, float]]] = (
+            deque(maxlen=history))
         # Floors whose long history was restarted against a new
         # consensus reference — see reset_long_history. While a
         # restarted floor's long history holds no more readings
@@ -1625,6 +1649,9 @@ class DriftMonitor:
                 "drift monitor needs an (x, y) or (x, y, floor) "
                 f"position; got {len(position)} values")
         self._seq += 1
+        self._raw_vectors.append((self._seq, floor, {
+            beacon_id: observed for beacon_id, observed in rssi.items()
+            if beacon_id in self._beacons}))
         for beacon_id, observed in rssi.items():
             beacon = self._beacons.get(beacon_id)
             if beacon is None:
@@ -1678,6 +1705,7 @@ class DriftMonitor:
             history.clear()
         for raw_history in self._raw_history.values():
             raw_history.clear()
+        self._raw_vectors.clear()
         self._long_history_restarted.clear()
         self._seq = 0
 
@@ -1957,6 +1985,80 @@ class DriftMonitor:
                                        + 1.0 / len(used_earlier)))
         return mean_delta, honest_se, len(deltas), len(used_earlier)
 
+    def _loo_raw_revisit_delta(
+            self, beacon_id: str, floor: int
+            ) -> tuple[float | None, float | None, int, int]:
+        """The raw revisit delta paired on leave-one-out positions.
+
+        The same comparison as :meth:`_raw_revisit_delta` — later
+        minus earlier raw level at the same spot, whole raw
+        history, the monitor's own radius and gap, the honest
+        standard error — but the spot is not the live track's
+        estimated position. Each reading's position is recomputed
+        by trilateration from the *other* beacons' raw levels at
+        that reading, leaving the beacon under test out: the
+        track's estimate includes the sagging beacon itself, so
+        it drifts as the beacon drains and true revisits fall
+        outside the radius, while the other beacons do not drain
+        with it and their geometry still pairs the same spot
+        across loops. Only other beacons mounted on the same
+        floor take part — a cross-floor level carries the slab
+        attenuation and the vertical gap, so its path-loss
+        distance is not a ground distance — and a reading with
+        fewer than three of them heard, or whose trilateration
+        fails, simply does not pair. Returns the same
+        ``(mean_delta, honest_se, pairs, distinct_earlier)`` as
+        :meth:`_raw_revisit_delta`.
+        """
+        positions: dict[int, tuple[float, float]] = {}
+        for seq, entry_floor, vector in self._raw_vectors:
+            if entry_floor != floor:
+                continue
+            points = []
+            distances = []
+            for other_id, observed in vector.items():
+                if other_id == beacon_id:
+                    continue
+                other = self._beacons[other_id]
+                if other.floor != floor:
+                    continue
+                points.append(other.position)
+                distances.append(rssi_to_distance(
+                    observed, other.rssi_at_1m,
+                    other.path_loss_exponent))
+            if len(points) < 3:
+                continue
+            try:
+                positions[seq] = trilaterate(points, distances)
+            except ValueError:
+                continue
+        deltas = []
+        used_earlier: set[int] = set()
+        history = [entry for entry in self._raw_history[beacon_id]
+                   if entry[3] == floor and entry[0] in positions]
+        for seq, _x, _y, _floor, raw in history:
+            x, y = positions[seq]
+            best = None
+            for old_seq, _ox, _oy, _ofloor, old_raw in history:
+                if old_seq > seq - self._revisit_gap:
+                    break
+                old_x, old_y = positions[old_seq]
+                distance = math.hypot(x - old_x, y - old_y)
+                if best is None or distance < best[0]:
+                    best = (distance, old_seq, old_raw)
+            if best is not None and best[0] <= self._revisit_radius_m:
+                used_earlier.add(best[1])
+                deltas.append(raw - best[2])
+        if len(deltas) < 5:
+            return None, None, len(deltas), len(used_earlier)
+        mean_delta = _mean(deltas)
+        scatter_se = _stdev(deltas) / math.sqrt(len(deltas))
+        honest_se = max(
+            scatter_se,
+            self._noise_db * math.sqrt(1.0 / len(deltas)
+                                       + 1.0 / len(used_earlier)))
+        return mean_delta, honest_se, len(deltas), len(used_earlier)
+
     def _raw_sag_reason(self, beacon_id: str, floor: int,
                         long_mean: float,
                         long_window: list[tuple[int, float, float, int,
@@ -1985,6 +2087,14 @@ class DriftMonitor:
         verdict and its reason. The wider radius stops at 1.5 m
         because 2.0 m fakes on a quiet step and a steady offset,
         while 1.5 m fires on neither anywhere it was measured.
+        When the wider radius also finds no decline, the gate is
+        read a third way, paired on leave-one-out positions
+        (:meth:`_loo_raw_revisit_delta`) at the monitor's own
+        radius — the other beacons' geometry, which the drain
+        does not move. It is consulted last, so a seed either
+        earlier read calls keeps its verdict and its reason, and
+        no new threshold is fitted: the bars and the mean gate
+        are the sag's own, and the radius is the monitor's own.
         """
         if not (floor in self._long_history_restarted
                 and len(long_window) <= self._window):
@@ -2020,6 +2130,24 @@ class DriftMonitor:
                 f"{RAW_REVISIT_WIDE_RADIUS_M:.1f} m fell "
                 f"{wide_delta:.2f} dB over the whole walk "
                 f"({wide_pairs} pairs) and the mean residual "
+                f"over the {len(long_window)}-reading "
+                f"post-restart history is {long_mean:.2f} dB — "
+                f"the decline the restart cut away is still "
+                f"there in the levels the reference never "
+                f"touched")
+        (loo_delta, loo_delta_se, loo_pairs,
+         _loo_distinct) = self._loo_raw_revisit_delta(beacon_id, floor)
+        if (loo_pairs >= 5
+                and loo_delta is not None
+                and loo_delta_se is not None
+                and loo_delta < SAG_DELTA_MAX_DB
+                and loo_delta < SAG_DELTA_MIN_T * loo_delta_se
+                and long_mean < SAG_MEAN_MAX_DB):
+            return (
+                f"the raw RSSI at revisited spots fell "
+                f"{loo_delta:.2f} dB over the whole walk "
+                f"({loo_pairs} pairs, paired on positions from "
+                f"the other beacons alone) and the mean residual "
                 f"over the {len(long_window)}-reading "
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "

@@ -7016,3 +7016,63 @@ out), so the 7 in-sample and 5 out-of-sample reachable sags
 still missed are pairs even a 1.5 m net does not hold — and
 the 0.12-per-hour slow sag was not re-measured for this
 route, so the v0.89.0 numbers there stand.
+
+## Pairing on the other beacons alone
+
+The v0.92.0 notes left 7 reachable late-restart slow sags
+still missed in-sample (5 out of sample): pairs even a 1.5 m
+net does not hold, because the positions the pairing reads
+are the live track's estimates — and those estimates include
+the sagging beacon itself, so they drift as it drains. This
+version pairs differently instead of wider. When neither the
+monitor's own radius nor the wider radius finds the decline,
+the same gate — the same bars (-1.0 dB, 1.5 standard errors,
+five pairs), the same mean gate, the monitor's own 1.0 m
+radius — is read a third way, with each reading's position
+recomputed by trilateration from the *other* beacons' raw
+levels alone, leaving the beacon under test out of its own
+estimate. The other beacons do not drain with it, so their
+geometry still pairs the same spot across loops; the monitor
+keeps the full raw vector per reading, never restarted, to
+recompute from, and only same-floor beacons take part, since
+a cross-floor level carries the slab and its path-loss
+distance is not a ground distance. No new threshold was
+fitted: the radius is the monitor's own, and the read is
+consulted last, so a seed either earlier read calls keeps
+its verdict and its reason. The two neighbouring ideas were
+already measured and rejected, and this is neither of them:
+pairing by the other beacons' levels without geometry fakes
+everywhere (v0.91.0), and recomputing positions with the
+target included drifts with the drain (v0.92.0) — leaving
+the target out is what separates them. A wider leave-one-out
+net was measured too and rejected: at 1.5 m it recovers two
+more out-of-sample sags but fakes on two quiet steps and
+three steady offsets, so the leave-one-out read stays at
+1.0 m.
+
+Measured behaviour (the same sweeps as v0.92.0, seeds
+1–100 in-sample and 101–200 out of sample):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 10/13 | 59/55 | 59/55 | 59/55 |
+
+On three loops the leave-one-out pairing recovers 4 of the
+7 remaining reachable slow sags in-sample (55 to 59; out of
+sample 53 to 55), and it fires nowhere else it was measured:
+the one-loop pinned tallies stand exactly (quiet D
+`battery-sag` 19/18, offset B 7/6), and the other three-loop
+cells stand exactly too — quiet fake-sag 3/1, steady-offset
+`battery-sag` 0/0, moved 60/67, noisy 98/98, healthy 81/75.
+Two loops are unchanged (10/13); four and five loops are
+identical to three, since D goes dark around step 95.
+
+What is left of the gap is still the matching, now narrower:
+3 reachable slow sags still missed in-sample (3 out), and
+with true positions the same gate recovers all of them, so
+they are pairs no position estimate on offer holds — the
+leave-one-out positions err by a median 3.25 m on the missed
+walks against the track's 4.49 m, better but still metres
+from a 1.0 m radius. And the 0.12-per-hour slow sag was not
+re-measured for this route, so the v0.89.0 numbers there
+stand.
