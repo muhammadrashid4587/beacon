@@ -136,6 +136,29 @@ class TelemetryBandTest(unittest.TestCase):
                         telemetry=BatteryTelemetry())
         self.assertEqual(walk.verdict_d, "noisy")
 
+    def test_surviving_sag_recovered_on_longer_walk(self):
+        # The same seed on five loops: the reported decline now
+        # predicts ~3.7 dB of loss increase, past the gate, and
+        # telemetry opens the raw route past its restart guard
+        # (the post-restart history has long outgrown the
+        # window, which used to close the route however strong
+        # the reports were). Without telemetry the same walk
+        # still reads noisy — the guard alone decides it.
+        plain = run_walk(189, 5, "slow-sag-0.12")
+        self.assertEqual(plain.verdict_d, "noisy")
+        walk = run_walk(189, 5, "slow-sag-0.12",
+                        telemetry=BatteryTelemetry())
+        self.assertEqual(walk.verdict_d, "battery-sag")
+
+    def test_long_walk_step_not_faked_with_normal_telemetry(self):
+        # A step change on a five-loop walk, battery reporting a
+        # normal drain throughout: predicted loss ~0, so the raw
+        # route stays shut past the guard exactly as it did
+        # before telemetry could open it.
+        walk = run_walk(7, 5, "quiet",
+                        telemetry=BatteryTelemetry())
+        self.assertNotEqual(walk.verdict_d, "battery-sag")
+
     def test_step_in_band_not_faked_with_normal_telemetry(self):
         # The v0.99.0 step examples (3 dB mid-walk seed 3, 4 dB
         # a third in seed 51, 4 dB two thirds in seed 59, all

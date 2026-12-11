@@ -291,8 +291,14 @@ used, so a level falling from 0.40 to 0.27 predicts only about
 1.0 dB while the same fall from 1.00 to 0.87 predicts almost
 none — and only when that predicted increase reaches 1.5 dB,
 the mean gate's own magnitude, does the raw route read its mean
-gate at -1.0 dB instead. The pair bars do not move, and without
-telemetry nothing changes at all: every pinned tally stands.
+gate at -1.0 dB instead, and open past its restart guard at
+all: on a longer walk the post-restart history outgrows the
+window and the route used to close however strong the reported
+decline was, which is where a slow drain on a long walk was
+lost. A step change whose battery drains normally predicts
+near-zero loss and opens neither. The pair bars do not move,
+and without telemetry nothing changes at all: every pinned
+tally stands.
 Telemetry is read as a start-versus-end comparison (the mean of
 the first five reports against the last five), so a constant
 reporting bias cancels; a bias that drifts over the walk does
@@ -2369,10 +2375,18 @@ class DriftMonitor:
         at the same bars as the residual revisit (-1.0 dB, 1.5
         standard errors, five pairs) and the same mean gate
         (-1.5 dB on the long history's mean, so the beacon still
-        reads weak against the current reference). It runs only
-        where the guard is active — a restarted floor with a short
+        reads weak against the current reference). It runs where
+        the guard is active — a restarted floor with a short
         post-restart history — so a floor that was never restarted
-        keeps the routes above. The caller supplies the long
+        keeps the routes above, and it also runs past the guard
+        when battery telemetry predicts at least 1.5 dB of loss
+        increase: dropping the guard on pair evidence alone fakes
+        a step on almost every walk (see the README v0.97.0
+        notes), but a step whose battery reports a normal drain
+        predicts near-zero loss and never opens this route, so
+        the telemetry is what separates the drain the guard was
+        hiding from the step the guard was excluding. The caller
+        supplies the long
         history's mean: the same number whether it is read off
         the post-restart history at the end of the walk or off
         the long window the classifier already holds. When the
@@ -2431,9 +2445,8 @@ class DriftMonitor:
         cut, and the read is consulted last, so a seed any
         earlier read calls keeps its verdict and its reason.
         """
-        if not (floor in self._long_history_restarted
-                and len(long_window) <= self._window):
-            return None
+        guard_active = (floor in self._long_history_restarted
+                        and len(long_window) <= self._window)
         # Every read below carries the same mean gate, so a
         # beacon that does not read weak against the current
         # reference cannot fire any of them — check it before
@@ -2446,25 +2459,45 @@ class DriftMonitor:
         # predicting at least 1.5 dB of loss increase. Without
         # reports — or with reports predicting less — the gate
         # is the -1.5 dB it always was, checked first either way.
+        # The same telemetry evidence is the only thing that
+        # opens this route past the guard: on a longer walk the
+        # post-restart history outgrows the window and the route
+        # used to close however strong the reported decline was
+        # (the 0.12-per-hour sag on five loops predicts 3.5 to
+        # 4.0 dB and still read exactly its no-telemetry tally),
+        # while a step change with a normally draining battery
+        # predicts near-zero loss, so it stays excluded exactly
+        # as before. Without telemetry nothing changes at all.
         telemetry_loss = self.battery_telemetry_loss_db(beacon_id)
-        mean_gate = SAG_MEAN_MAX_DB
-        if (telemetry_loss is not None
-                and telemetry_loss
-                >= TELEMETRY_PREDICTED_LOSS_MIN_DB):
-            mean_gate = TELEMETRY_RELAXED_MEAN_MAX_DB
+        telemetry_strong = (telemetry_loss is not None
+                            and telemetry_loss
+                            >= TELEMETRY_PREDICTED_LOSS_MIN_DB)
+        if not guard_active and not telemetry_strong:
+            return None
+        mean_gate = (TELEMETRY_RELAXED_MEAN_MAX_DB
+                     if telemetry_strong else SAG_MEAN_MAX_DB)
         if long_mean >= mean_gate:
             return None
-        # When the verdict rests on the relaxed gate, the reason
-        # says so — a reader must be able to tell which evidence
-        # carried the call.
+        # When the verdict rests on telemetry — the relaxed mean
+        # gate, or the route opening past the guard at all — the
+        # reason says so: a reader must be able to tell which
+        # evidence carried the call.
         telemetry_note = ""
-        if (mean_gate != SAG_MEAN_MAX_DB
-                and long_mean >= SAG_MEAN_MAX_DB):
+        if telemetry_strong and (not guard_active
+                                 or long_mean >= SAG_MEAN_MAX_DB):
             telemetry_note = (
                 f", and its reported battery decline predicts "
                 f"{telemetry_loss:.2f} dB of RSSI loss increase "
                 f"— the telemetry separates the drain from a "
                 f"step the pair deltas cannot")
+        history_label = ("post-restart history" if guard_active
+                         else "long history")
+        tail_phrase = (
+            "the decline the restart cut away is still "
+            "there in the levels the reference never touched"
+            if guard_active else
+            "the decline is there in the raw levels over the "
+            "whole walk")
         (raw_delta, raw_delta_se, raw_pairs,
          _raw_distinct) = self._raw_revisit_delta(beacon_id, floor)
         if (raw_pairs >= 5
@@ -2478,10 +2511,8 @@ class DriftMonitor:
                 f"{raw_delta:.2f} dB over the whole walk "
                 f"({raw_pairs} pairs) and the mean residual "
                 f"over the {len(long_window)}-reading "
-                f"post-restart history is {long_mean:.2f} dB — "
-                f"the decline the restart cut away is still "
-                f"there in the levels the reference never "
-                f"touched{telemetry_note}")
+                f"{history_label} is {long_mean:.2f} dB — "
+                f"{tail_phrase}{telemetry_note}")
         (wide_delta, wide_delta_se, wide_pairs,
          _wide_distinct) = self._raw_revisit_delta(
              beacon_id, floor, RAW_REVISIT_WIDE_RADIUS_M)
@@ -2497,10 +2528,8 @@ class DriftMonitor:
                 f"{wide_delta:.2f} dB over the whole walk "
                 f"({wide_pairs} pairs) and the mean residual "
                 f"over the {len(long_window)}-reading "
-                f"post-restart history is {long_mean:.2f} dB — "
-                f"the decline the restart cut away is still "
-                f"there in the levels the reference never "
-                f"touched{telemetry_note}")
+                f"{history_label} is {long_mean:.2f} dB — "
+                f"{tail_phrase}{telemetry_note}")
         loo_positions = self._loo_positions(beacon_id, floor)
         (loo_delta, loo_delta_se, loo_pairs,
          _loo_distinct) = self._loo_raw_revisit_delta(
@@ -2517,10 +2546,8 @@ class DriftMonitor:
                 f"({loo_pairs} pairs, paired on positions from "
                 f"the other beacons alone) and the mean residual "
                 f"over the {len(long_window)}-reading "
-                f"post-restart history is {long_mean:.2f} dB — "
-                f"the decline the restart cut away is still "
-                f"there in the levels the reference never "
-                f"touched{telemetry_note}")
+                f"{history_label} is {long_mean:.2f} dB — "
+                f"{tail_phrase}{telemetry_note}")
         (smooth_delta, smooth_delta_se, smooth_pairs,
          _smooth_distinct) = self._loo_raw_revisit_delta(
              beacon_id, floor, smoothed=True,
@@ -2538,10 +2565,8 @@ class DriftMonitor:
                 f"Kalman-smoothed positions from the other "
                 f"beacons alone) and the mean residual "
                 f"over the {len(long_window)}-reading "
-                f"post-restart history is {long_mean:.2f} dB — "
-                f"the decline the restart cut away is still "
-                f"there in the levels the reference never "
-                f"touched{telemetry_note}")
+                f"{history_label} is {long_mean:.2f} dB — "
+                f"{tail_phrase}{telemetry_note}")
         (geom_delta, geom_delta_se, geom_pairs,
          geom_distinct) = self._loo_raw_revisit_delta(
              beacon_id, floor, smoothed=True,
@@ -2562,10 +2587,8 @@ class DriftMonitor:
                 f"beacons alone, each step weighted by its own "
                 f"geometry) and the mean residual "
                 f"over the {len(long_window)}-reading "
-                f"post-restart history is {long_mean:.2f} dB — "
-                f"the decline the restart cut away is still "
-                f"there in the levels the reference never "
-                f"touched{telemetry_note}")
+                f"{history_label} is {long_mean:.2f} dB — "
+                f"{tail_phrase}{telemetry_note}")
         (late_delta, late_delta_se, late_pairs,
          late_distinct) = self._loo_raw_revisit_delta(
              beacon_id, floor, smoothed=True,
@@ -2585,10 +2608,8 @@ class DriftMonitor:
                 f"paired on Kalman-smoothed positions from "
                 f"the other beacons alone) and the mean "
                 f"residual over the {len(long_window)}-reading "
-                f"post-restart history is {long_mean:.2f} dB — "
-                f"the decline the restart cut away is still "
-                f"there in the levels the reference never "
-                f"touched{telemetry_note}")
+                f"{history_label} is {long_mean:.2f} dB — "
+                f"{tail_phrase}{telemetry_note}")
         return None
 
     def classify(self, beacon_id: str, floor: int | None = None

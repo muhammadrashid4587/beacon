@@ -145,7 +145,8 @@ library, no dependencies, no BLE hardware needed.
   charge) feed the drift monitor, which converts the reported
   decline into the RSSI loss it predicts; a decline predicting
   at least 1.5 dB of loss lets the raw route read its mean gate
-  at -1.0 dB, separating a drain from a step change in the band
+  at -1.0 dB and opens it past its restart guard on a longer
+  walk, separating a drain from a step change in the band
   where the pair deltas cannot.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
@@ -7590,3 +7591,91 @@ verdict. What it cannot do is fake one quietly — the verdict's
 reason and `battery_telemetry_loss_db` say when telemetry
 carried the call, so a ward can check the beacon that claimed
 to be dying.
+
+## Telemetry opens the raw route past the guard on a longer walk
+
+The v0.100.0 notes left seed 189's 0.12-per-hour sag reading
+`noisy`: over three loops its reported decline predicts only
+1.12 to 1.46 dB of loss increase, under the 1.5 dB telemetry
+gate. A longer walk was the stated remedy, and measuring it
+found the remedy blocked by a second door. On five loops the
+same sag's reported decline predicts 3.48 to 3.98 dB — far past
+the gate on every seed — yet the telemetry tally was exactly
+the no-telemetry tally, 11/6. The raw route only ran where its
+restart guard was active (a restarted floor whose post-restart
+history still fits the 20-reading window), and on a longer
+walk that history outgrows the window, so the route closed
+however strong the reports were. Telemetry relaxed the mean
+gate inside a room the walk had already left.
+
+This version lets the same telemetry evidence open the route
+past the guard. When the reported decline predicts at least
+1.5 dB of loss increase, the raw route runs whether or not the
+guard is active, at the same relaxed -1.0 dB mean gate and the
+same pair bars; below that prediction, or with no reports, it
+runs exactly where it ran before and nothing changes at all.
+Dropping the guard on pair evidence alone was measured and
+rejected in v0.97.0 — a quiet step then reads `battery-sag` on
+192 of 200 seeds, because a rebuilt history reads a step
+exactly like a decline. That rejection does not carry over:
+a step whose battery drains normally predicts near-zero loss
+(at most 0.06 dB across the canonical fake scenarios in
+v0.100.0), so it never opens the route, and the canonical
+cells stand exactly by construction rather than by tally. The
+reason says when telemetry carried the call, including when
+the mean alone would have passed but the guard would have
+closed the route.
+
+Measured behaviour (v0.101.0, seeds 1–100 in-sample and
+101–200 out of sample, D `battery-sag`):
+
+| scenario | loops | no telemetry | with telemetry |
+|---|---|---|---|
+| slow sag 0.12/hr | 3 | 2/7 | 2/7 |
+| slow sag 0.12/hr | 5 | 11/6 | 70/61 |
+| slow sag 0.12/hr | 4 | 6/3 | 19/21 |
+| slow sag 0.3/hr | 2 | 11/15 | 44/36 |
+| slow sag 0.3/hr | 3 | 62/58 | 90/90 |
+
+Seed 189 is recovered on five loops and still reads `noisy` on
+three, where its predicted increase stays under the gate —
+both pinned by tests, as is a five-loop quiet step with normal
+telemetry reporting throughout, which does not read
+`battery-sag`. The three-loop 0.12 cell stands at 2/7 with and
+without telemetry, exactly as v0.100.0 measured: the gate, not
+the guard, is binding there, and a slower drain still needs
+the longer walk for its telemetry to speak. On four loops the
+predicted increase is 2.19 to 2.55 dB and the tally rises
+6/3 to 19/21; on five it rises 11/6 to 70/61. The faster sag
+gains too, and by more than the mean-gate relaxation alone
+gave it in v0.100.0 (13/17 on two loops, 64/59 on three):
+with the guard opened by telemetry it reads 44/36 and 90/90.
+What is left on five loops is mostly `noisy` (57 of 200) —
+the pair bars and the relaxed mean gate still decide those,
+and no threshold was moved to reach them.
+
+The confounder price from v0.100.0 grows with the wider trust,
+and is stated the same way. Re-measured on the same two-loop
+walks, seeds 1–20, each a 4 dB step halfway with a battery
+story on top: an aging battery predicting 0.88 to 1.15 dB
+(under the gate) still reads `battery-sag` on 11 of 20 with
+telemetry and 11 without — unchanged, because the gate never
+opens. A faster-aging battery predicting 1.55 to 1.86 dB now
+reads 20 of 20 with telemetry against 13 without (13 either
+way in v0.100.0): there the drain genuinely writes over a dB
+of the decline, so the single verdict is partly true whatever
+it names, but the step's share is no longer separable. And a
+reporting bias drifting -0.45 over the walk on a healthy
+part-drained beacon (predicted 1.83 to 2.00 dB, the gate open
+on a lie) now reads 19 of 20 with telemetry against 3
+without, where v0.100.0 measured 3 either way in its sample:
+past the guard, a beacon that lies about its battery lies its
+way into a sag verdict almost every time, not occasionally.
+That is the honest price of trusting the reports where the
+pairs were silent, now over the whole walk instead of only
+inside the guard. What it still cannot do is fake one
+quietly — the verdict's reason and
+`battery_telemetry_loss_db` say when telemetry carried the
+call, so a ward can check the beacon that claimed to be
+dying, and a step with an honestly reporting battery remains
+exactly as excluded as it was before telemetry existed.
