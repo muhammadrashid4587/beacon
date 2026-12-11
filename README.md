@@ -6903,3 +6903,58 @@ steady-offset move (36) do not reproduce — pristine
 without this change, so the discrepancy is in the
 table, not the detector, and the numbers in this
 section carry the re-measured values.
+
+## The raw route is consulted before the minimum-samples return
+
+The v0.90.0 route still misses 14 late-restart slow sags
+in-sample — and three of them are not a matching problem
+at all. Seeds 52 and 88 end their walks 4 and 3 readings
+after the flip, below the 5-reading minimum, so the
+classifier returns "uncertain" before reaching any route —
+while the raw evidence is already conclusive: the raw
+revisit delta reads -3.64 dB over 15 pairs on seed 52 and
+-4.85 dB over 14 on seed 88, and the post-restart mean
+reads -3.58 and -11.66 dB. The minimum-samples return
+guards the routes that read the rolling window; the raw
+route reads the whole raw history and the post-restart
+long-history mean, neither of which the window supplies,
+so it is consulted first now: a walk that ends three
+readings after the flip is still callable, at the same
+bars and the same mean gate, with no new threshold.
+Measured behaviour (the same sweeps as v0.90.0):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 9/12 | 50/45 | 50/45 | 50/45 |
+
+On three loops the consult recovers 2 more late-restart
+slow sags in-sample (48 to 50; out of sample 42 to 45 —
+seeds 142, 160 and 161), and it fires on no quiet step
+and no steady offset anywhere it was measured: the
+one-loop pinned tallies stand exactly (quiet D
+`battery-sag` 19/18, offset B 7/6), and the other
+three-loop cells stand exactly too — quiet fake-sag 1,
+steady-offset `battery-sag` 0, moved 67, noisy 98,
+healthy 75 out of sample. Two loops gain one seed out of
+sample (11 to 12); four and five loops are identical to
+three, since D goes dark around step 95.
+
+Two tighter matchings were measured and rejected on the
+way. Matching in RSSI space — pairing readings by the
+other beacons' raw vectors instead of estimated
+positions — recovers 6 of the 11 reachable missed seeds
+but fakes 35 quiet steps and 19 steady offsets in-sample: with
+~70 pairs per walk the step dominates the mean, so the
+position constraint is what keeps pairs genuinely local,
+and removing it removes the protection. Smoothing the
+estimated positions first (a 3-point centred mean)
+recovers 4 of the 11 reachable missed seeds with no
+fakes on the reachable sets — but it also puts 7
+currently-recovered seeds at risk in-sample (8 out of
+sample), gains and losses running symmetric, and it
+fires on one blocked quiet seed out of sample, so it is
+a wash at best and a fake at worst. What is left of the
+14 is the matching itself: 9 seeds still missed, and
+seed 16 reads no decline at all (-0.36 dB) — the
+estimated positions, not the statistic, remain the
+binding constraint.

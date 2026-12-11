@@ -214,7 +214,13 @@ restarted floor with a short post-restart history — the
 classifier reads that raw revisit delta at the same bars as
 the residual revisit (-1.0 dB, 1.5 standard errors, five
 pairs) and the same mean gate, and calls the sag the
-restart cut away. The thirteen earlier attempts to recover
+restart cut away. The short window does not block this route:
+its evidence is the whole raw history and the post-restart
+long-history mean, neither of which the window supplies, so
+the route is consulted before the minimum-samples return — a
+walk that ends three readings after the flip is still
+callable, and no quiet step or steady offset fires on it
+there either. The thirteen earlier attempts to recover
 it from the residual side all failed — the discarded
 segments' slopes, half-slopes, shape, and restart step
 cannot separate a step from a ramp once the reference has
@@ -1929,6 +1935,48 @@ class DriftMonitor:
                                        + 1.0 / len(used_earlier)))
         return mean_delta, honest_se, len(deltas), len(used_earlier)
 
+    def _raw_sag_reason(self, beacon_id: str, floor: int,
+                        long_mean: float,
+                        long_window: list[tuple[int, float, float, int,
+                                                float]]
+                        ) -> str | None:
+        """The raw-route sag verdict's reason — or ``None``.
+
+        The battery-sag call across a restart, read from the raw
+        levels: the raw revisit delta over the whole raw history,
+        at the same bars as the residual revisit (-1.0 dB, 1.5
+        standard errors, five pairs) and the same mean gate
+        (-1.5 dB on the long history's mean, so the beacon still
+        reads weak against the current reference). It runs only
+        where the guard is active — a restarted floor with a short
+        post-restart history — so a floor that was never restarted
+        keeps the routes above. The caller supplies the long
+        history's mean: the same number whether it is read off
+        the post-restart history at the end of the walk or off
+        the long window the classifier already holds.
+        """
+        if not (floor in self._long_history_restarted
+                and len(long_window) <= self._window):
+            return None
+        (raw_delta, raw_delta_se, raw_pairs,
+         _raw_distinct) = self._raw_revisit_delta(beacon_id, floor)
+        if (raw_pairs >= 5
+                and raw_delta is not None
+                and raw_delta_se is not None
+                and raw_delta < SAG_DELTA_MAX_DB
+                and raw_delta < SAG_DELTA_MIN_T * raw_delta_se
+                and long_mean < SAG_MEAN_MAX_DB):
+            return (
+                f"the raw RSSI at revisited spots fell "
+                f"{raw_delta:.2f} dB over the whole walk "
+                f"({raw_pairs} pairs) and the mean residual "
+                f"over the {len(long_window)}-reading "
+                f"post-restart history is {long_mean:.2f} dB — "
+                f"the decline the restart cut away is still "
+                f"there in the levels the reference never "
+                f"touched")
+        return None
+
     def classify(self, beacon_id: str, floor: int | None = None
                  ) -> DriftClassification:
         """Classify one beacon's drift: sag, move, noise, or unclear.
@@ -2118,6 +2166,25 @@ class DriftMonitor:
                 detrended_residual_std_db=detrended_std)
 
         if samples < self._min_samples:
+            # A window shorter than the minimum blocks the routes
+            # below — they all read the window — but not the raw
+            # route: its evidence is the whole raw history and the
+            # post-restart long-history mean, neither of which the
+            # window supplies. A walk that ends three readings
+            # after the flip still carries the decline in its raw
+            # levels (a slow sag reads battery-sag on seeds 52
+            # and 88 with 4 and 3 post-restart readings, and on
+            # 142, 160 and 161 out of sample), and no quiet step
+            # or steady offset fires on it there — so the raw
+            # route is consulted first, and only a beacon with no
+            # raw case for a sag falls through to uncertain.
+            long_mean_short = (
+                _mean([entry[4] for entry in long_window])
+                if long_window else 0.0)
+            raw_reason = self._raw_sag_reason(
+                beacon_id, floor, long_mean_short, long_window)
+            if raw_reason is not None:
+                return result("battery-sag", raw_reason)
             return result(
                 "uncertain",
                 f"only {samples} readings — need at least "
@@ -2435,27 +2502,14 @@ class DriftMonitor:
         # above, and it runs before the moved and noisy checks
         # below, so a proven decline is named for the decline
         # even when the window spreads wide, the same ordering
-        # as the long-history sag route.
-        if (floor in self._long_history_restarted
-                and len(long_window) <= self._window):
-            (raw_delta, raw_delta_se, raw_pairs,
-             raw_distinct) = self._raw_revisit_delta(beacon_id, floor)
-            if (raw_pairs >= 5
-                    and raw_delta is not None
-                    and raw_delta_se is not None
-                    and raw_delta < SAG_DELTA_MAX_DB
-                    and raw_delta < SAG_DELTA_MIN_T * raw_delta_se
-                    and long_mean < SAG_MEAN_MAX_DB):
-                return result(
-                    "battery-sag",
-                    f"the raw RSSI at revisited spots fell "
-                    f"{raw_delta:.2f} dB over the whole walk "
-                    f"({raw_pairs} pairs) and the mean residual "
-                    f"over the {len(long_window)}-reading "
-                    f"post-restart history is {long_mean:.2f} dB — "
-                    f"the decline the restart cut away is still "
-                    f"there in the levels the reference never "
-                    f"touched")
+        # as the long-history sag route. A walk that ends within
+        # a few readings of the flip consults it before the
+        # minimum-samples return above, since its evidence does
+        # not use the window at all.
+        raw_reason = self._raw_sag_reason(
+            beacon_id, floor, long_mean, long_window)
+        if raw_reason is not None:
+            return result("battery-sag", raw_reason)
 
         # Moved, over the longer history: the short window's spread
         # is an estimate from few readings, and a move whose spread

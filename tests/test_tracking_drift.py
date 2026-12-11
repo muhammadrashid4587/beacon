@@ -929,12 +929,17 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # routes stay silent on the short post-restart history —
         # 38 seeds in-sample. The raw levels never restart, so
         # the revisit delta over the whole raw history still
-        # measures the decline: D reads battery-sag on 48 seeds
+        # measures the decline: D reads battery-sag on 50 seeds
         # in-sample (was 24), the recovered seeds reading noisy
-        # (35, was 52), uncertain (8, was 14) or healthy (9, was
-        # 10) before. The other beacons never borrow the route:
-        # no quiet step and no steady offset fires on it, pinned
-        # by the one-loop tallies above.
+        # (35, was 52), uncertain (6, was 14) or healthy (9, was
+        # 10) before. Two of the recovered seeds (52 and 88)
+        # read it through the short-window consult added in
+        # v0.91.0: their walks end 4 and 3 readings after the
+        # flip, below the 5-reading minimum, and the raw route's
+        # evidence does not use the window at all. The other
+        # beacons never borrow the route: no quiet step and no
+        # steady offset fires on it, pinned by the one-loop
+        # tallies above.
         verdicts: dict[str, int] = {}
         for seed in range(1, 101):
             tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
@@ -942,8 +947,8 @@ class LiveTrackerDriftTest(unittest.TestCase):
                 if c.id == "D":
                     verdicts[c.verdict] = verdicts.get(c.verdict, 0) + 1
         self.assertEqual(verdicts, {
-            "battery-sag": 48, "noisy": 35,
-            "healthy": 9, "uncertain": 8})
+            "battery-sag": 50, "noisy": 35,
+            "healthy": 9, "uncertain": 6})
         # Seed 23 is one of the recovered ones: guard-active with
         # a short post-restart history, its verdict now rests on
         # the raw levels, and the reason says so.
@@ -979,6 +984,37 @@ class LiveTrackerDriftTest(unittest.TestCase):
         self.assertEqual(delta_after, delta)
         monitor.reset()
         self.assertEqual(list(monitor._raw_history["D"]), [])
+
+    def test_raw_route_fires_with_short_window_after_late_flip(self):
+        # The raw route's evidence does not use the rolling
+        # window (v0.91.0): on seeds 52 and 88 the reference
+        # flips so late that the walk ends 4 and 3 readings
+        # after it — below the 5-reading minimum, so the
+        # classifier used to return "uncertain" before reaching
+        # any route — yet the whole-walk raw revisit delta still
+        # measures the decline (-3.64 dB over 15 pairs, -4.85 dB
+        # over 14) and the post-restart mean still reads weak,
+        # so both seeds read battery-sag on the raw levels, with
+        # the short window carried on the verdict for inspection.
+        # A quiet step in the same position does not borrow it:
+        # seed 7's one-loop walk ends 2 readings after its flip
+        # with a -8 dB step behind it, and it still reads
+        # uncertain — the raw route is consulted and stays silent.
+        for seed, samples in ((52, 4), (88, 3)):
+            tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
+            by_id = {c.id: c for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, "battery-sag")
+            self.assertEqual(by_id["D"].samples, samples)
+            self.assertIn("raw RSSI", by_id["D"].reason)
+        steps = simulate_walk(rectangular_walk(20.0, 12.0, 10),
+                              BEACONS, noise_db=2.0, seed=7)
+        for step in steps[20:]:
+            step["rssi"]["D"] -= 8.0
+        tracker, _ = _run(steps)
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "uncertain")
+        self.assertEqual(by_id["D"].samples, 2)
+        self.assertIn("only 2 readings", by_id["D"].reason)
 
 
 class TrackingDriftCliTest(unittest.TestCase):
