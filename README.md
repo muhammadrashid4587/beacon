@@ -7076,3 +7076,64 @@ walks against the track's 4.49 m, better but still metres
 from a 1.0 m radius. And the 0.12-per-hour slow sag was not
 re-measured for this route, so the v0.89.0 numbers there
 stand.
+
+## Smoothing the other beacons' positions
+
+The v0.93.0 notes left 3 reachable late-restart slow sags
+still missed in-sample (3 out): the leave-one-out positions
+err by a median 3.25 m on the missed walks, so even the
+other beacons' geometry keeps true revisits outside the
+monitor's 1.0 m radius. This version smooths those
+positions instead of widening the net. When the raw
+leave-one-out read also finds no decline, the same gate —
+the same bars (-1.0 dB, 1.5 standard errors, five pairs),
+the same mean gate, the monitor's own 1.0 m radius — is
+read a fourth way, paired on the leave-one-out positions
+run in reading order through the constant-velocity Kalman
+filter and its Rauch-Tung-Striebel smoother. The smoother
+revises each position with the readings after it, which is
+legitimate here because classification reads a walk already
+recorded, and it holds more true revisits inside the
+radius. No new threshold was fitted, and the read is
+consulted last, so a seed any earlier read calls keeps its
+verdict and its reason. The smoother's measurement noise
+is the measured 2 m the smoothing path already uses
+(`MEASURED_MEASUREMENT_NOISE_M`, as a variance), not the
+filter's 1 m default — that choice is measured, not
+tuned: at the 1 m default the smoothed read recovers one
+more in-sample sag but fakes on the pinned one-loop quiet
+step (2 seeds in-sample, 3 out), while at the measured
+noise it fires nowhere it should not. The forward Kalman
+filter alone, without the backward pass, was measured too
+and is weaker: it recovers 2 in-sample sags and none out
+of sample, against the smoother's 2 and 2.
+
+Measured behaviour (the same sweeps as v0.93.0, seeds
+1–100 in-sample and 101–200 out of sample):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 11/14 | 61/57 | 61/57 | 61/57 |
+
+On three loops the smoothed pairing recovers 2 of the 3
+remaining reachable slow sags in-sample (59 to 61; out of
+sample 55 to 57), and it fires nowhere else it was
+measured: the one-loop pinned tallies stand exactly (quiet
+D `battery-sag` 19/18, offset B 7/6, and the other offset
+walks too), and the other three-loop cells stand exactly
+too — quiet fake-sag 3/1, steady-offset `battery-sag`
+0/0, moved 60/67, noisy 98/98, healthy 81/75. Two loops
+gain one out-of-sample seed (the re-measured baseline
+there is 11/13, one in-sample seed above the v0.93.0
+table's 10/13); four and five loops are identical to
+three, since D goes dark around step 95. The
+0.12-per-hour slow sag was re-measured for this route: on
+three loops it stands at 1/6, and on five loops the
+smoothed pairing recovers one in-sample seed (10 to 11;
+out of sample 6, unchanged).
+
+What is left of the gap is still the matching, now one
+seed wide in-sample (one out): with true positions the
+same gate recovers it, so it is a pair no position
+estimate on offer — track, leave-one-out, or smoothed
+leave-one-out — holds inside 1.0 m.

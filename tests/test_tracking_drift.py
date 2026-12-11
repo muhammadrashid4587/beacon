@@ -929,9 +929,9 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # routes stay silent on the short post-restart history —
         # 38 seeds in-sample. The raw levels never restart, so
         # the revisit delta over the whole raw history still
-        # measures the decline: D reads battery-sag on 59 seeds
+        # measures the decline: D reads battery-sag on 61 seeds
         # in-sample (was 24), the recovered seeds reading noisy
-        # (31, was 52), uncertain (3, was 14) or healthy (7, was
+        # (29, was 52), uncertain (3, was 14) or healthy (7, was
         # 10) before. Two of the recovered seeds (52 and 88)
         # read it through the short-window consult added in
         # v0.91.0: their walks end 4 and 3 readings after the
@@ -945,7 +945,13 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # neither radius pairs their revisits on the track's
         # positions, which include the draining beacon and drift
         # with it, so the gate is read a third way on positions
-        # recomputed from the other beacons alone. The other
+        # recomputed from the other beacons alone. Two more
+        # (56 and 90) read it through the Kalman-smoothed
+        # leave-one-out pairing added in v0.94.0: the raw
+        # leave-one-out positions still err by metres and keep
+        # their revisits apart, so the gate is read a fourth
+        # way on those positions run through the Kalman filter
+        # and its Rauch-Tung-Striebel smoother. The other
         # beacons never borrow the route: no quiet step and no
         # steady offset fires on it, pinned by the one-loop
         # tallies above.
@@ -956,7 +962,7 @@ class LiveTrackerDriftTest(unittest.TestCase):
                 if c.id == "D":
                     verdicts[c.verdict] = verdicts.get(c.verdict, 0) + 1
         self.assertEqual(verdicts, {
-            "battery-sag": 59, "noisy": 31,
+            "battery-sag": 61, "noisy": 29,
             "healthy": 7, "uncertain": 3})
         # Seed 23 is one of the recovered ones: guard-active with
         # a short post-restart history, its verdict now rests on
@@ -1080,6 +1086,39 @@ class LiveTrackerDriftTest(unittest.TestCase):
             by_id = {c.id: c for c in tracker.drift_classifications()}
             self.assertEqual(by_id["D"].verdict, "battery-sag")
             self.assertNotIn("other beacons alone", by_id["D"].reason)
+
+    def test_raw_route_kalman_smoothed_pairing_recovers_more(self):
+        # The raw route's fourth read (v0.94.0): when the raw
+        # leave-one-out pairing also finds no decline — its
+        # positions still err by metres, so true revisits fall
+        # outside the monitor's 1.0 m radius — the same gate is
+        # read paired on those positions run through the
+        # constant-velocity Kalman filter and its
+        # Rauch-Tung-Striebel smoother, at the measured 2 m
+        # measurement noise the smoothing path already uses.
+        # Seeds 56 and 90 read noisy at every earlier read;
+        # paired on the smoothed positions they fall -3.27 and
+        # -2.14 dB over 25 pairs each and call battery-sag, and
+        # the reason says which pairing fired. A seed the raw
+        # leave-one-out read already calls (41) keeps that
+        # reason — the smoothed read is consulted only when
+        # every earlier one fails. A quiet step does not borrow
+        # it: the pinned one-loop tallies above stand exactly
+        # (quiet D 19/18, offset B 7/6) — at the filter's 1 m
+        # default measurement noise the smoothed read would
+        # fake on 2 of those quiet seeds in-sample (3 out),
+        # which is why the measured noise is the one used.
+        for seed in (56, 90):
+            tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
+            by_id = {c.id: c for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, "battery-sag")
+            self.assertIn("Kalman-smoothed positions from the "
+                          "other beacons alone", by_id["D"].reason)
+        tracker, _ = _run(build_steps(41, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("other beacons alone", by_id["D"].reason)
+        self.assertNotIn("Kalman-smoothed", by_id["D"].reason)
 
 
 class TrackingDriftCliTest(unittest.TestCase):

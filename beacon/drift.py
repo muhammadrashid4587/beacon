@@ -241,7 +241,19 @@ geometry still pairs the same spot across loops. Pairing
 by the other beacons' levels without geometry fakes
 everywhere, and recomputing with the target included
 drifts with the drain — leaving the target out is what
-separates them (see the README v0.93.0 notes).
+separates them (see the README v0.93.0 notes). When that
+read also finds no decline, the gate is read a fourth way
+on the same leave-one-out positions run through the
+constant-velocity Kalman filter and its Rauch-Tung-Striebel
+smoother: the raw leave-one-out positions still err by
+metres, and the smoother — which revises each position
+with the readings after it, legitimate here because the
+whole walk is already recorded — holds more true revisits
+inside the radius. The measurement noise is the measured
+2 m the smoothing path already uses, not the filter's 1 m
+default: at the default the smoothed read fakes on the
+pinned quiet step, at the measured noise it fires nowhere
+it should not (see the README v0.94.0 notes).
 
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
@@ -395,6 +407,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from .beacon import Beacon
+from .filter import MEASURED_MEASUREMENT_NOISE_M, KalmanFilter
 from .health import DEFAULT_DRIFT_THRESHOLD_DB
 from .rssi import distance_to_rssi, rssi_to_distance
 from .trilateration import trilaterate
@@ -1985,30 +1998,20 @@ class DriftMonitor:
                                        + 1.0 / len(used_earlier)))
         return mean_delta, honest_se, len(deltas), len(used_earlier)
 
-    def _loo_raw_revisit_delta(
+    def _loo_positions(
             self, beacon_id: str, floor: int
-            ) -> tuple[float | None, float | None, int, int]:
-        """The raw revisit delta paired on leave-one-out positions.
+            ) -> dict[int, tuple[float, float]]:
+        """Leave-one-out positions by reading sequence.
 
-        The same comparison as :meth:`_raw_revisit_delta` — later
-        minus earlier raw level at the same spot, whole raw
-        history, the monitor's own radius and gap, the honest
-        standard error — but the spot is not the live track's
-        estimated position. Each reading's position is recomputed
-        by trilateration from the *other* beacons' raw levels at
-        that reading, leaving the beacon under test out: the
-        track's estimate includes the sagging beacon itself, so
-        it drifts as the beacon drains and true revisits fall
-        outside the radius, while the other beacons do not drain
-        with it and their geometry still pairs the same spot
-        across loops. Only other beacons mounted on the same
-        floor take part — a cross-floor level carries the slab
-        attenuation and the vertical gap, so its path-loss
-        distance is not a ground distance — and a reading with
-        fewer than three of them heard, or whose trilateration
-        fails, simply does not pair. Returns the same
-        ``(mean_delta, honest_se, pairs, distinct_earlier)`` as
-        :meth:`_raw_revisit_delta`.
+        Each reading's position recomputed by trilateration
+        from the *other* beacons' raw levels at that reading,
+        leaving the beacon under test out — only same-floor
+        beacons take part, and a reading with fewer than three
+        of them heard, or whose trilateration fails, is absent.
+        In reading order, so a filter can be run over the
+        values. Shared by the raw and Kalman-smoothed
+        leave-one-out reads, which pair on the same positions
+        and differ only in whether they are smoothed first.
         """
         positions: dict[int, tuple[float, float]] = {}
         for seq, entry_floor, vector in self._raw_vectors:
@@ -2032,6 +2035,61 @@ class DriftMonitor:
                 positions[seq] = trilaterate(points, distances)
             except ValueError:
                 continue
+        return positions
+
+    def _loo_raw_revisit_delta(
+            self, beacon_id: str, floor: int,
+            smoothed: bool = False,
+            positions: dict[int, tuple[float, float]] | None = None
+            ) -> tuple[float | None, float | None, int, int]:
+        """The raw revisit delta paired on leave-one-out positions.
+
+        The same comparison as :meth:`_raw_revisit_delta` — later
+        minus earlier raw level at the same spot, whole raw
+        history, the monitor's own radius and gap, the honest
+        standard error — but the spot is not the live track's
+        estimated position. Each reading's position is recomputed
+        by trilateration from the *other* beacons' raw levels at
+        that reading, leaving the beacon under test out: the
+        track's estimate includes the sagging beacon itself, so
+        it drifts as the beacon drains and true revisits fall
+        outside the radius, while the other beacons do not drain
+        with it and their geometry still pairs the same spot
+        across loops. Only other beacons mounted on the same
+        floor take part — a cross-floor level carries the slab
+        attenuation and the vertical gap, so its path-loss
+        distance is not a ground distance — and a reading with
+        fewer than three of them heard, or whose trilateration
+        fails, simply does not pair. Returns the same
+        ``(mean_delta, honest_se, pairs, distinct_earlier)`` as
+        :meth:`_raw_revisit_delta`.
+
+        With ``smoothed``, the leave-one-out positions are first
+        run in reading order through the constant-velocity
+        Kalman filter and its Rauch-Tung-Striebel smoother
+        (:meth:`KalmanFilter.smooth`), at the measured 2 m
+        measurement noise the smoothing path already uses
+        (``MEASURED_MEASUREMENT_NOISE_M``, as a variance) and
+        the filter's default process noise: the raw
+        leave-one-out positions still err by metres, so true
+        revisits fall outside the radius, and the smoother
+        revises each position with the readings after it —
+        legitimate here because classification reads a walk
+        already recorded. A reading that did not pair raw does
+        not pair smoothed either; the filter simply steps over
+        it, one step per paired reading. ``positions`` may
+        carry :meth:`_loo_positions` already computed for this
+        beacon and floor, so the raw and smoothed reads share
+        one trilateration pass; it is not mutated.
+        """
+        if positions is None:
+            positions = self._loo_positions(beacon_id, floor)
+        if smoothed and positions:
+            kalman = KalmanFilter(
+                measurement_noise=MEASURED_MEASUREMENT_NOISE_M ** 2)
+            for position in positions.values():
+                kalman.update(position)
+            positions = dict(zip(positions, kalman.smooth()))
         deltas = []
         used_earlier: set[int] = set()
         history = [entry for entry in self._raw_history[beacon_id]
@@ -2091,10 +2149,19 @@ class DriftMonitor:
         read a third way, paired on leave-one-out positions
         (:meth:`_loo_raw_revisit_delta`) at the monitor's own
         radius — the other beacons' geometry, which the drain
-        does not move. It is consulted last, so a seed either
-        earlier read calls keeps its verdict and its reason, and
-        no new threshold is fitted: the bars and the mean gate
-        are the sag's own, and the radius is the monitor's own.
+        does not move. When that read also finds no decline,
+        the gate is read a fourth way, paired on the same
+        leave-one-out positions Kalman-smoothed
+        (:meth:`_loo_raw_revisit_delta` with ``smoothed``) at
+        the monitor's own radius: the raw leave-one-out
+        positions still err by metres, and the smoother holds
+        more true revisits inside the radius. Each later read
+        is consulted only when every earlier one fails, so a
+        seed an earlier read calls keeps its verdict and its
+        reason, and no new threshold is fitted: the bars and
+        the mean gate are the sag's own, the radius is the
+        monitor's own, and the smoother's measurement noise is
+        the measured value the smoothing path already uses.
         """
         if not (floor in self._long_history_restarted
                 and len(long_window) <= self._window):
@@ -2135,8 +2202,10 @@ class DriftMonitor:
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "
                 f"touched")
+        loo_positions = self._loo_positions(beacon_id, floor)
         (loo_delta, loo_delta_se, loo_pairs,
-         _loo_distinct) = self._loo_raw_revisit_delta(beacon_id, floor)
+         _loo_distinct) = self._loo_raw_revisit_delta(
+             beacon_id, floor, positions=loo_positions)
         if (loo_pairs >= 5
                 and loo_delta is not None
                 and loo_delta_se is not None
@@ -2148,6 +2217,27 @@ class DriftMonitor:
                 f"{loo_delta:.2f} dB over the whole walk "
                 f"({loo_pairs} pairs, paired on positions from "
                 f"the other beacons alone) and the mean residual "
+                f"over the {len(long_window)}-reading "
+                f"post-restart history is {long_mean:.2f} dB — "
+                f"the decline the restart cut away is still "
+                f"there in the levels the reference never "
+                f"touched")
+        (smooth_delta, smooth_delta_se, smooth_pairs,
+         _smooth_distinct) = self._loo_raw_revisit_delta(
+             beacon_id, floor, smoothed=True,
+             positions=loo_positions)
+        if (smooth_pairs >= 5
+                and smooth_delta is not None
+                and smooth_delta_se is not None
+                and smooth_delta < SAG_DELTA_MAX_DB
+                and smooth_delta < SAG_DELTA_MIN_T * smooth_delta_se
+                and long_mean < SAG_MEAN_MAX_DB):
+            return (
+                f"the raw RSSI at revisited spots fell "
+                f"{smooth_delta:.2f} dB over the whole walk "
+                f"({smooth_pairs} pairs, paired on "
+                f"Kalman-smoothed positions from the other "
+                f"beacons alone) and the mean residual "
                 f"over the {len(long_window)}-reading "
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
