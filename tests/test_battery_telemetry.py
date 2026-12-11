@@ -1,4 +1,4 @@
-"""Battery telemetry as drift evidence (v0.100.0-v0.102.0).
+"""Battery telemetry as drift evidence (v0.100.0-v0.103.0).
 
 The raw route's mean gate stays at -1.5 dB on pair evidence
 alone (v0.98.0/v0.99.0: in the [-1.5, -1.0) band steps
@@ -254,6 +254,40 @@ class TelemetryBandTest(unittest.TestCase):
         result = self._bias_walk_verdict(6, 0.0, 0.45,
                                          noisy=True)
         self.assertEqual(result.verdict, "noisy")
+
+    def test_no_spread_or_late_second_check_in_band(self):
+        # v0.103.0 measured a second consistency check inside
+        # the consistent-fall band — spread growth at least
+        # 0 dB, or a late decline past -1.0 dB, the existing
+        # long/short-route conventions — and rejected it.
+        # Seed 25's five-loop 0.12-per-hour sag fires through
+        # the band while its long-history spread shrinks
+        # (-0.77 dB) and its late decline reads +3.12 dB:
+        # either check would veto a genuine drain. Seed 10's
+        # 2 dB step with a drifting reporting bias fires
+        # through the band too, with spread growth +3.33 dB:
+        # the spread check would wave the fake through. The
+        # band therefore carries no second check, and both
+        # verdicts stand exactly as v0.102.0 left them.
+        steps = build_steps(25, 5, "slow-sag-0.12")
+        reports = build_telemetry(25, 5, "slow-sag-0.12",
+                                  BatteryTelemetry())
+        beacons = default_beacons()
+        monitor = DriftMonitor(beacons)
+        tracker = LiveTracker(PositioningEngine(beacons),
+                              drift_monitor=monitor)
+        for i, step in enumerate(steps):
+            tracker.feed(step["rssi"], float(i),
+                         battery=reports[i])
+        genuine = monitor.classify("D")
+        self.assertEqual(genuine.verdict, "battery-sag")
+        self.assertIn("telemetry accounts", genuine.reason)
+        self.assertLess(genuine.spread_growth_db, 0.0)
+        self.assertGreater(genuine.late_decline_db, -1.0)
+        fake = self._bias_walk_verdict(10, 2.0, 0.45)
+        self.assertEqual(fake.verdict, "battery-sag")
+        self.assertIn("telemetry accounts", fake.reason)
+        self.assertGreaterEqual(fake.spread_growth_db, 0.0)
 
     def test_classification_carries_predicted_loss(self):
         steps = build_steps(37, 2, "slow-sag")

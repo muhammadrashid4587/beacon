@@ -7765,3 +7765,70 @@ reporting battery remains exactly as excluded as it was
 before telemetry existed. A 3 dB step whose passing falls
 all exceed its predicted loss (seed 9) stays out through
 the cap — also pinned.
+
+## No second consistency check: spread and late decline do not separate the band
+
+The v0.102.0 notes priced the consistent-fall band honestly:
+a drifting reporting bias plus a 2-3 dB step fakes more sags
+through the band than through the relaxed gate alone. The
+natural next question is whether a second consistency check
+inside the band — the fall must not exceed the predicted
+loss (already required) *and* the walk must look like a
+drain in its shape — can claw that price back. The shape
+statistics already exist, with conventions already earned
+elsewhere: spread growth at least 0 dB (the long-history
+route's gate, silent under 60 readings) and a late decline
+past -1.0 dB (the short-window route's gate). This version
+measured both, alone, joined by or, and joined by and,
+against the walks the band actually fires on. It ships no
+classifier change: every variant either keeps the fakes or
+loses the drains, usually both.
+
+Measured behaviour (v0.103.0): the band fired on 42 genuine
+walks across the v0.102.0 cells, seeds 1-50 (0.12-per-hour
+sag: 9 of 50 on five loops, 17 of 50 on four; 0.3-per-hour:
+13 of 50 on two loops, 3 of 50 on three), and on 17
+lying-telemetry confounders, seeds 1-30 (bias drifting
+-0.45 with a 2 dB step: 5 of 30; with a 3 dB step: 2 of
+30; bias drifting -0.65 with a 3 dB step: 10 of 30). Of
+the 42 genuine band walks, spread growth at least 0 dB
+keeps 37, a late decline past -1.0 dB keeps 15, either
+keeps 38, and both together keep 14. Of the 17 confounder
+band walks, the same checks still pass 16, 4, 16 and 4.
+The most permissive join trades four genuine drains for
+one fake; the strictest trades 28 drains for 13 fakes. No
+join is a separation.
+
+Reading the statistics over the whole walk instead of the
+post-restart long history does not repair it. Raw-level
+thirds keep 41 of 42 genuine walks on spread growth but
+pass all 17 confounders: the thirds of a looped walk cover
+different segments of the ward, so the position pattern,
+not the battery, writes most of the raw spread change, and
+a step's thirds grow as reliably as a drain's (confounder
+raw spread growth medians 2.7-3.1 dB). Residual thirds
+reconstructed against the stored consensus positions keep
+42 of 42 genuine and still pass 16 of 17 confounders on
+spread, and 20 of 42 against 6 of 17 on late decline. The
+long-history versions are thin for the structural reason
+the band exists at all: the restart that absorbed the
+decline into the mean also truncated the history the shape
+statistics read — spread growth is present on only 20 of
+the 42 genuine band walks — and what remains of a step in
+that history inflates its spread much as a drain's growing
+noise does.
+
+So the band stays as v0.102.0 left it, with no second
+check, and the canonical tallies are unchanged by
+construction rather than by recount: no classifier code
+moved. Two walks pin the rejection. Seed 25's five-loop
+0.12-per-hour sag fires through the band with spread
+growth -0.77 dB and a late decline of +3.12 dB — either
+check would veto a genuine drain — while seed 10's 2 dB
+step under a drifting bias fires through the band with
+spread growth +3.33 dB, which the spread check would wave
+through. What could separate them is not another statistic
+on the same thirds; it is evidence with a clock in it,
+such as whether the reported decline and the observed fall
+happen at the same time, which neither the pair deltas nor
+the thirds currently ask.
