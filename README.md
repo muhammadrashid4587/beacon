@@ -6958,3 +6958,61 @@ a wash at best and a fake at worst. What is left of the
 seed 16 reads no decline at all (-0.36 dB) — the
 estimated positions, not the statistic, remain the
 binding constraint.
+
+## A wider net for the raw route
+
+The v0.91.0 notes left the matching itself: 11 reachable
+late-restart slow sags still missed in-sample (13 out of
+sample), and seed 16 reading no decline at all — the live
+track's estimated positions err by a median 3.55 m, so most
+cross-loop pairs never fall inside the monitor's 1.0 m
+revisit radius. This version widens the net, but only as a
+second read: when the raw revisit delta at the monitor's own
+radius finds no decline, the same gate — the same bars
+(-1.0 dB, 1.5 standard errors, five pairs) and the same mean
+gate (-1.5 dB on the post-restart history) — is read again at
+1.5 m, and the reason says which radius fired. A seed the
+narrow route already calls a sag keeps its verdict and its
+reason; no new threshold was fitted, the wider radius is the
+only new number. It stops at 1.5 m because 2.0 m fakes: at
+the standard bars a flat 2.0 m radius fires on 6 quiet steps
+and 2 steady offsets across the in-context seeds, while
+1.5 m fires on none anywhere it was measured. The earlier
+attempts measured 1.5 m only as a replacement for the narrow
+radius, where it recovers fewer sags (the wider net pairs
+more readings, but noisier ones); as a second read, consulted
+only where the narrow radius fails, it can only add.
+
+Measured behaviour (the same sweeps as v0.91.0, seeds 1–100
+in-sample and 101–200 out of sample):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 10/13 | 55/53 | 55/53 | 55/53 |
+
+On three loops the wider radius recovers 5 more late-restart
+slow sags in-sample (50 to 55; out of sample 45 to 53),
+including seed 16 — the seed that read no decline at all at
+1.0 m (-0.36 dB) reads -2.05 dB at 1.5 m. Two loops gain one
+seed each way (9 to 10, 12 to 13); four and five loops are
+identical to three, since D goes dark around step 95. And it
+fires on no quiet step and no steady offset anywhere it was
+measured: the one-loop pinned tallies stand exactly (quiet D
+`battery-sag` 19/18, offset B 7/6), and the other three-loop
+cells stand exactly too — quiet fake-sag 3/1, steady-offset
+`battery-sag` 0/0, moved 60/67, noisy 98/98, healthy 81/75.
+
+One other matching was measured and rejected on the way:
+recomputing the positions for pairing from the stored raw
+vectors with unfiltered trilateration (no Kalman filter) —
+its median error is slightly lower (3.22 m against 3.67 m),
+but it recovers only 1 of the 11 reachable missed seeds
+in-sample (1 of 13 out) and fakes one quiet step in-sample,
+because the recomputed estimate includes the sagging beacon
+itself and drifts as it drains. What is left of the gap is
+still the matching: with true positions the same gate
+recovers all 11 reachable missed seeds in-sample (13 of 13
+out), so the 7 in-sample and 5 out-of-sample reachable sags
+still missed are pairs even a 1.5 m net does not hold — and
+the 0.12-per-hour slow sag was not re-measured for this
+route, so the v0.89.0 numbers there stand.

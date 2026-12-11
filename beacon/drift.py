@@ -452,6 +452,21 @@ DEFAULT_REVISIT_GAP = 10
 # Two readings count as the same spot when they are this close.
 DEFAULT_REVISIT_RADIUS_M = 1.0
 
+# The raw route's second radius: when the revisit delta at the
+# monitor's own radius finds no decline, the same gate is read
+# again at 1.5 m — a wider net for pairs the position error kept
+# apart (the live track's estimates err by a median 3.55 m, so
+# most cross-loop pairs never fall inside 1.0 m). Measured on
+# the pinned sweeps (see the v0.92.0 notes): it recovers the
+# slow sags the narrow radius misses and fires on no quiet step
+# and no steady offset anywhere it was measured — while 2.0 m
+# fakes on both, so the wider radius stops at 1.5 m. It is
+# consulted only when the narrow radius does not fire, so a
+# seed the narrow route already calls a sag keeps its verdict
+# and its reason, and no new threshold is fitted: the bars and
+# the mean gate are the sag's own.
+RAW_REVISIT_WIDE_RADIUS_M = 1.5
+
 # A beacon reads weaker overall than this before battery-sag is
 # even considered — a sag only ever weakens, so a beacon reading
 # louder on average cannot be sagging.
@@ -1878,7 +1893,8 @@ class DriftMonitor:
         se = _stdev(deltas) / math.sqrt(len(deltas))
         return mean_delta, se, len(deltas), len(used_earlier)
 
-    def _raw_revisit_delta(self, beacon_id: str, floor: int
+    def _raw_revisit_delta(self, beacon_id: str, floor: int,
+                           radius_m: float | None = None
                            ) -> tuple[float | None, float | None, int, int]:
         """Mean change in RAW RSSI at the same spot between visits.
 
@@ -1896,10 +1912,14 @@ class DriftMonitor:
         a slow sag built up before the restart is still there to
         measure after it. The path pattern cancels — the same
         spot reads the same distance — so the delta is the
-        beacon's own change, plus noise. Returns
-        ``(mean_delta, honest_se, pairs, distinct_earlier)`` — or
-        ``(None, None, pairs, distinct_earlier)`` when fewer than
-        five pairs match. The standard error is the honest one
+        beacon's own change, plus noise. ``radius_m`` is how
+        close two readings must be to count as the same spot:
+        the monitor's own radius by default, or the raw route's
+        wider radius when the narrow one finds no decline —
+        a wider net for pairs the position error kept apart.
+        Returns ``(mean_delta, honest_se, pairs, distinct_earlier)``
+        — or ``(None, None, pairs, distinct_earlier)`` when fewer
+        than five pairs match. The standard error is the honest one
         (see :func:`_revisit_stable`): the larger of the scatter's
         own standard error and the count-based one,
         ``noise_db * sqrt(1/pairs + 1/distinct_earlier)`` — the
@@ -1908,6 +1928,8 @@ class DriftMonitor:
         it does for the residual revisit on a dense single loop.
         """
         history = self._raw_history[beacon_id]
+        radius = (self._revisit_radius_m if radius_m is None
+                  else radius_m)
         deltas = []
         used_earlier: set[int] = set()
         for seq, x, y, entry_floor, raw in history:
@@ -1922,7 +1944,7 @@ class DriftMonitor:
                 distance = math.hypot(x - old_x, y - old_y)
                 if best is None or distance < best[0]:
                     best = (distance, old_seq, old_raw)
-            if best is not None and best[0] <= self._revisit_radius_m:
+            if best is not None and best[0] <= radius:
                 used_earlier.add(best[1])
                 deltas.append(raw - best[2])
         if len(deltas) < 5:
@@ -1953,7 +1975,16 @@ class DriftMonitor:
         keeps the routes above. The caller supplies the long
         history's mean: the same number whether it is read off
         the post-restart history at the end of the walk or off
-        the long window the classifier already holds.
+        the long window the classifier already holds. When the
+        delta at the monitor's own radius finds no decline, the
+        same gate is read again at the wider radius
+        (``RAW_REVISIT_WIDE_RADIUS_M``): the live track's
+        estimates err by a median 3.55 m, so a wider net catches
+        pairs the narrow radius kept apart — and only then, so a
+        seed the narrow route already calls a sag keeps its
+        verdict and its reason. The wider radius stops at 1.5 m
+        because 2.0 m fakes on a quiet step and a steady offset,
+        while 1.5 m fires on neither anywhere it was measured.
         """
         if not (floor in self._long_history_restarted
                 and len(long_window) <= self._window):
@@ -1970,6 +2001,25 @@ class DriftMonitor:
                 f"the raw RSSI at revisited spots fell "
                 f"{raw_delta:.2f} dB over the whole walk "
                 f"({raw_pairs} pairs) and the mean residual "
+                f"over the {len(long_window)}-reading "
+                f"post-restart history is {long_mean:.2f} dB — "
+                f"the decline the restart cut away is still "
+                f"there in the levels the reference never "
+                f"touched")
+        (wide_delta, wide_delta_se, wide_pairs,
+         _wide_distinct) = self._raw_revisit_delta(
+             beacon_id, floor, RAW_REVISIT_WIDE_RADIUS_M)
+        if (wide_pairs >= 5
+                and wide_delta is not None
+                and wide_delta_se is not None
+                and wide_delta < SAG_DELTA_MAX_DB
+                and wide_delta < SAG_DELTA_MIN_T * wide_delta_se
+                and long_mean < SAG_MEAN_MAX_DB):
+            return (
+                f"the raw RSSI at revisited spots within "
+                f"{RAW_REVISIT_WIDE_RADIUS_M:.1f} m fell "
+                f"{wide_delta:.2f} dB over the whole walk "
+                f"({wide_pairs} pairs) and the mean residual "
                 f"over the {len(long_window)}-reading "
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "

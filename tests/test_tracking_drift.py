@@ -929,17 +929,20 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # routes stay silent on the short post-restart history —
         # 38 seeds in-sample. The raw levels never restart, so
         # the revisit delta over the whole raw history still
-        # measures the decline: D reads battery-sag on 50 seeds
+        # measures the decline: D reads battery-sag on 55 seeds
         # in-sample (was 24), the recovered seeds reading noisy
-        # (35, was 52), uncertain (6, was 14) or healthy (9, was
+        # (33, was 52), uncertain (4, was 14) or healthy (8, was
         # 10) before. Two of the recovered seeds (52 and 88)
         # read it through the short-window consult added in
         # v0.91.0: their walks end 4 and 3 readings after the
         # flip, below the 5-reading minimum, and the raw route's
-        # evidence does not use the window at all. The other
-        # beacons never borrow the route: no quiet step and no
-        # steady offset fires on it, pinned by the one-loop
-        # tallies above.
+        # evidence does not use the window at all. Five more
+        # (16, 29, 30, 53, 55) read it through the wider radius
+        # added in v0.92.0: their cross-loop pairs never fall
+        # inside the monitor's 1.0 m radius, so the same gate is
+        # read again at 1.5 m. The other beacons never borrow
+        # the route: no quiet step and no steady offset fires on
+        # it, pinned by the one-loop tallies above.
         verdicts: dict[str, int] = {}
         for seed in range(1, 101):
             tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
@@ -947,8 +950,8 @@ class LiveTrackerDriftTest(unittest.TestCase):
                 if c.id == "D":
                     verdicts[c.verdict] = verdicts.get(c.verdict, 0) + 1
         self.assertEqual(verdicts, {
-            "battery-sag": 50, "noisy": 35,
-            "healthy": 9, "uncertain": 6})
+            "battery-sag": 55, "noisy": 33,
+            "healthy": 8, "uncertain": 4})
         # Seed 23 is one of the recovered ones: guard-active with
         # a short post-restart history, its verdict now rests on
         # the raw levels, and the reason says so.
@@ -1015,6 +1018,32 @@ class LiveTrackerDriftTest(unittest.TestCase):
         self.assertEqual(by_id["D"].verdict, "uncertain")
         self.assertEqual(by_id["D"].samples, 2)
         self.assertIn("only 2 readings", by_id["D"].reason)
+
+    def test_raw_route_wider_radius_recovers_kept_apart_pairs(self):
+        # The raw route's second radius (v0.92.0): when the
+        # revisit delta at the monitor's own 1.0 m radius finds
+        # no decline, the same gate is read again at 1.5 m — a
+        # wider net for pairs the position error kept apart.
+        # Seed 16 read no decline at all at 1.0 m (-0.36 dB, the
+        # last missed seed of the v0.91.0 notes); at 1.5 m it
+        # reads -2.05 dB and the seed calls battery-sag. Seed 29
+        # read noisy at the narrow radius and calls battery-sag
+        # at the wider one. Both reasons name the wider radius,
+        # and a seed the narrow route already calls (23) keeps
+        # the narrow reason — the wider radius is consulted only
+        # when the narrow one does not fire. A quiet step does
+        # not borrow it either: the pinned one-loop tallies
+        # above stand exactly (quiet D 19/18, offset B 7/6).
+        for seed in (16, 29):
+            tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
+            by_id = {c.id: c for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, "battery-sag")
+            self.assertIn("within 1.5 m", by_id["D"].reason)
+        tracker, _ = _run(build_steps(23, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("raw RSSI", by_id["D"].reason)
+        self.assertNotIn("within 1.5 m", by_id["D"].reason)
 
 
 class TrackingDriftCliTest(unittest.TestCase):
