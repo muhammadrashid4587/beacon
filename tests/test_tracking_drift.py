@@ -929,9 +929,9 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # routes stay silent on the short post-restart history —
         # 38 seeds in-sample. The raw levels never restart, so
         # the revisit delta over the whole raw history still
-        # measures the decline: D reads battery-sag on 61 seeds
+        # measures the decline: D reads battery-sag on 62 seeds
         # in-sample (was 24), the recovered seeds reading noisy
-        # (29, was 52), uncertain (3, was 14) or healthy (7, was
+        # (28, was 52), uncertain (3, was 14) or healthy (7, was
         # 10) before. Two of the recovered seeds (52 and 88)
         # read it through the short-window consult added in
         # v0.91.0: their walks end 4 and 3 readings after the
@@ -951,10 +951,15 @@ class LiveTrackerDriftTest(unittest.TestCase):
         # leave-one-out positions still err by metres and keep
         # their revisits apart, so the gate is read a fourth
         # way on those positions run through the Kalman filter
-        # and its Rauch-Tung-Striebel smoother. The other
-        # beacons never borrow the route: no quiet step and no
-        # steady offset fires on it, pinned by the one-loop
-        # tallies above.
+        # and its Rauch-Tung-Striebel smoother. One more (65)
+        # reads it through the geometry-weighted smoothed
+        # pairing added in v0.95.0: each step's measurement
+        # noise is its own leave-one-out geometry, read only
+        # after the scalar smoothed read fails and only with
+        # five distinct earlier readings among its pairs. The
+        # other beacons never borrow the route: no quiet step
+        # and no steady offset fires on it, pinned by the
+        # one-loop tallies above.
         verdicts: dict[str, int] = {}
         for seed in range(1, 101):
             tracker, _ = _run(build_steps(seed, 3, "slow-sag"))
@@ -962,7 +967,7 @@ class LiveTrackerDriftTest(unittest.TestCase):
                 if c.id == "D":
                     verdicts[c.verdict] = verdicts.get(c.verdict, 0) + 1
         self.assertEqual(verdicts, {
-            "battery-sag": 61, "noisy": 29,
+            "battery-sag": 62, "noisy": 28,
             "healthy": 7, "uncertain": 3})
         # Seed 23 is one of the recovered ones: guard-active with
         # a short post-restart history, its verdict now rests on
@@ -1119,6 +1124,53 @@ class LiveTrackerDriftTest(unittest.TestCase):
         self.assertEqual(by_id["D"].verdict, "battery-sag")
         self.assertIn("other beacons alone", by_id["D"].reason)
         self.assertNotIn("Kalman-smoothed", by_id["D"].reason)
+
+    def test_raw_route_geometry_weighted_pairing_recovers_last(self):
+        # The raw route's fifth read (v0.95.0): when the scalar
+        # Kalman-smoothed leave-one-out pairing also finds no
+        # decline, the same gate is read on the same smoothed
+        # positions with each step's measurement noise taken
+        # from its own leave-one-out geometry — the RMS sigma
+        # of its confidence ellipse, the per-step noise the
+        # smoothing path already defaults to — and with five
+        # distinct earlier readings required among the pairs.
+        # Seed 65 is the last reachable late-restart slow sag
+        # in-sample: the scalar smoothed read pairs it at
+        # -0.88 dB, the geometry-weighted read at -1.73 dB over
+        # 25 pairs against 22 distinct earlier readings, and
+        # the reason says which pairing fired. A seed the
+        # scalar smoothed read already calls (56) keeps that
+        # reason. The distinct count is what keeps the read
+        # honest on the pinned quiet step: without it the
+        # geometry weighting fires on quiet seeds 94 and 95
+        # in-sample (170 out of sample), pairing five or six
+        # later readings against one or two earlier ones — one
+        # spot compared repeatedly — and with it they stay
+        # uncertain and the pinned tallies above stand exactly
+        # (quiet D 19/18, offset B 7/6). As a replacement for
+        # the scalar read the geometry weighting was measured
+        # and rejected: it loses seed 132 on two loops and
+        # seed 67 of the 0.12-per-hour sag on five, which is
+        # why it is consulted only after the scalar read.
+        tracker, _ = _run(build_steps(65, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("each step weighted by its own geometry",
+                      by_id["D"].reason)
+        tracker, _ = _run(build_steps(56, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("Kalman-smoothed", by_id["D"].reason)
+        self.assertNotIn("weighted by its own geometry",
+                         by_id["D"].reason)
+        for seed in (94, 95, 170):
+            steps = _walk(seed)
+            for step in steps[20:]:
+                step["rssi"]["D"] -= 8.0
+            tracker, _ = _run(steps)
+            by_id = {c.id: c for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, "uncertain",
+                             f"quiet seed {seed}")
 
 
 class TrackingDriftCliTest(unittest.TestCase):

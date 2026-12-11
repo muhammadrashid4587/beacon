@@ -7137,3 +7137,87 @@ seed wide in-sample (one out): with true positions the
 same gate recovers it, so it is a pair no position
 estimate on offer — track, leave-one-out, or smoothed
 leave-one-out — holds inside 1.0 m.
+
+## Weighting the smoothed positions by their own geometry
+
+The v0.94.0 notes left one reachable late-restart slow
+sag still missed in-sample (one out): the scalar
+smoothed leave-one-out positions hold its revisits
+inside the radius, but the delta they pair reads only
+-0.88 dB. This version weights the smoothing by each
+step's own geometry instead of one isotropic number.
+When the scalar smoothed read also finds no decline, the
+same gate — the same bars (-1.0 dB, 1.5 standard errors,
+five pairs), the same mean gate, the monitor's own
+1.0 m radius — is read a fifth way, paired on the same
+leave-one-out positions run through the Kalman filter
+and Rauch-Tung-Striebel smoother with each step's
+measurement noise taken from that step's leave-one-out
+confidence ellipse (its RMS sigma, at the monitor's
+expected RSSI noise — the per-step noise the smoothing
+path already defaults to, here computed from the other
+beacons alone). A step the other beacons pin down is
+trusted more than one they barely locate; the median
+step's sigma on the sweep walks is 2.69 m (10th–90th
+percentile 1.71–4.09 m — three beacons locate worse
+than the four the measured 2 m was calibrated on), and
+a step whose leave-one-out estimate lands far from the
+ward reads far larger, which is the filter being told
+to barely trust it. The read is consulted last, so a
+seed any earlier read calls keeps its verdict and its
+reason, and it additionally needs five *distinct*
+earlier readings among its pairs — the same five the
+pair gate asks for, counted in spots rather than pairs.
+That count is what keeps the read honest: without it
+the geometry weighting fires on the pinned one-loop
+quiet step (seeds 94 and 95 in-sample, 170 out of
+sample), pairing five or six later readings against one
+or two earlier ones, one spot compared repeatedly,
+while every genuine sag it recovers pairs against 22
+or more distinct earlier readings.
+
+Measured behaviour (the same sweeps as v0.94.0, seeds
+1–100 in-sample and 101–200 out of sample):
+
+| scenario | 2 loops | 3 loops | 4 loops | 5 loops |
+|---|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 11/15 | 62/58 | 62/58 | 62/58 |
+
+On three loops the geometry-weighted pairing recovers
+the last reachable slow sag in-sample (61 to 62, seed
+65, -0.88 dB scalar against -1.73 dB geometry-weighted
+over 25 pairs) and the last one out of sample (57 to
+58, seed 151); two loops gain one out-of-sample seed
+(14 to 15, seed 130), and four and five loops are
+identical to three, since D goes dark around step 95.
+It fires nowhere else it was measured: the one-loop
+pinned tallies stand exactly (quiet D `battery-sag`
+19/18, steady offset A 1/0, B 7/6, C 1/6, D 1/0), and
+the other three-loop cells stand exactly too — quiet
+fake-sag 3/1, steady-offset `battery-sag` 0/0, moved
+60/67, noisy 98/98, healthy 81/75. The 0.12-per-hour
+slow sag gains one in-sample seed on three loops (1 to
+2, seed 78; out of sample 6, unchanged) and stands at
+11/6 on five.
+
+The neighbouring variants were measured and rejected.
+Geometry weighting as a *replacement* for the scalar
+smoothed read recovers the same sags but loses others
+the scalar read catches (seed 132 on two loops, seed
+67 of the 0.12-per-hour sag on five) and fakes on the
+pinned quiet step, which is why it is a fifth read and
+not the fourth. Flooring the per-step sigma at the
+measured 2 m, clamping it to 2–4 m, capping it at 4 m,
+and renormalising it to a 2 m median were all measured
+as replacements too: every one still fakes on the
+pinned quiet step, and the floored version recovers no
+three-loop sag at all. The full anisotropic ellipse
+covariance recovers fewer sags (seed 65 and seed 130,
+not 151 or 78) and fakes on a quiet seed and a steady
+offset. Process-noise variants of the scalar read
+(0.01, 0.03, 0.3 and 1.0 against the default 0.1) all
+fail the same way: 0.03 recovers seed 65 but fakes on
+quiet seeds 95 and 170, 0.3 recovers no three-loop sag
+and fakes on quiet seed 15, and 0.01 and 1.0 lose sags
+the default catches while faking on the quiet step —
+the default process noise stands, unretuned.

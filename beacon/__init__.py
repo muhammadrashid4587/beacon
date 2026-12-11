@@ -68,7 +68,7 @@ from .validation import (DEFAULT_MAX_WORST_SEMI_MAJOR_M,
                          FloorLayoutVerdict, LayoutValidation,
                          validate_floor_layouts)
 
-__version__ = "0.94.0"
+__version__ = "0.95.0"
 
 __all__ = [
     "BatteryModel",

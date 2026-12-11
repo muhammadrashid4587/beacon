@@ -253,7 +253,20 @@ inside the radius. The measurement noise is the measured
 2 m the smoothing path already uses, not the filter's 1 m
 default: at the default the smoothed read fakes on the
 pinned quiet step, at the measured noise it fires nowhere
-it should not (see the README v0.94.0 notes).
+it should not (see the README v0.94.0 notes). When that
+read also finds no decline, the gate is read a fifth way
+on the same smoothed leave-one-out positions with each
+step's measurement noise taken from that step's own
+leave-one-out geometry — the RMS sigma of its confidence
+ellipse, the per-step noise the smoothing path already
+defaults to — so a step the other beacons pin down is
+trusted more than one they barely locate, and this read
+additionally needs five *distinct* earlier readings among
+its pairs: five pairs reusing one earlier reading are one
+spot compared five times, not five revisits, and that is
+exactly how the geometry weighting fakes on the pinned
+quiet step without the distinct count (see the README
+v0.95.0 notes).
 
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
@@ -411,6 +424,7 @@ from .filter import MEASURED_MEASUREMENT_NOISE_M, KalmanFilter
 from .health import DEFAULT_DRIFT_THRESHOLD_DB
 from .rssi import distance_to_rssi, rssi_to_distance
 from .trilateration import trilaterate
+from .uncertainty import ellipse_rms_sigma, estimate_uncertainty
 
 DEFAULT_WINDOW = 20
 DEFAULT_MIN_SAMPLES = 5
@@ -2037,10 +2051,62 @@ class DriftMonitor:
                 continue
         return positions
 
+    def _loo_step_noises_m(
+            self, beacon_id: str, floor: int,
+            positions: dict[int, tuple[float, float]]
+            ) -> dict[int, float]:
+        """Per-step geometry noise for leave-one-out positions.
+
+        One RMS sigma in metres per reading sequence in
+        ``positions``: the confidence ellipse the *other*
+        same-floor beacons' geometry gives at that reading's
+        leave-one-out position, from their raw levels'
+        distances and path-loss exponents at the monitor's
+        expected RSSI noise, reduced to its RMS sigma. A
+        reading whose geometry is degenerate is absent, so
+        the caller falls back to the measured noise there.
+        The median step reads about 2.7 m on the sweep walks
+        — three beacons locate worse than the four the
+        measured 2 m was calibrated on — and a step whose
+        leave-one-out estimate lands far from the ward reads
+        far larger, which is the filter being told, correctly,
+        to barely trust that step.
+        """
+        noises: dict[int, float] = {}
+        for seq, entry_floor, vector in self._raw_vectors:
+            if entry_floor != floor or seq not in positions:
+                continue
+            points = []
+            distances = []
+            exponents = []
+            for other_id, observed in vector.items():
+                if other_id == beacon_id:
+                    continue
+                other = self._beacons[other_id]
+                if other.floor != floor:
+                    continue
+                points.append(other.position)
+                distances.append(rssi_to_distance(
+                    observed, other.rssi_at_1m,
+                    other.path_loss_exponent))
+                exponents.append(other.path_loss_exponent)
+            if len(points) < 3:
+                continue
+            try:
+                ellipse = estimate_uncertainty(
+                    points, positions[seq], distances,
+                    path_loss_exponents=exponents,
+                    sigma_rssi_db=self._noise_db)
+            except ValueError:
+                continue
+            noises[seq] = ellipse_rms_sigma(ellipse)
+        return noises
+
     def _loo_raw_revisit_delta(
             self, beacon_id: str, floor: int,
             smoothed: bool = False,
-            positions: dict[int, tuple[float, float]] | None = None
+            positions: dict[int, tuple[float, float]] | None = None,
+            geometry_noise: bool = False
             ) -> tuple[float | None, float | None, int, int]:
         """The raw revisit delta paired on leave-one-out positions.
 
@@ -2081,14 +2147,43 @@ class DriftMonitor:
         carry :meth:`_loo_positions` already computed for this
         beacon and floor, so the raw and smoothed reads share
         one trilateration pass; it is not mutated.
+
+        With ``geometry_noise`` (which needs ``smoothed``),
+        each step's measurement noise is instead that step's
+        own leave-one-out geometry: the RMS sigma of the
+        confidence ellipse the other beacons' positions and
+        distances give at the leave-one-out position
+        (:func:`beacon.uncertainty.ellipse_rms_sigma`, at the
+        monitor's expected RSSI noise), the per-step noise
+        the smoothing path already defaults to — so the
+        filter trusts a step the other beacons pin down more
+        than one they barely locate, instead of one isotropic
+        number for the whole walk. A step whose geometry is
+        degenerate falls back to the measured noise for that
+        step. As a *replacement* for the scalar smoothed read
+        this fakes on the pinned quiet step and loses sags
+        the scalar read catches, so it is only ever read
+        after the scalar smoothed read finds no decline (see
+        :meth:`_raw_sag_reason`).
         """
         if positions is None:
             positions = self._loo_positions(beacon_id, floor)
         if smoothed and positions:
             kalman = KalmanFilter(
                 measurement_noise=MEASURED_MEASUREMENT_NOISE_M ** 2)
-            for position in positions.values():
-                kalman.update(position)
+            if geometry_noise:
+                noises = self._loo_step_noises_m(
+                    beacon_id, floor, positions)
+                for seq, position in positions.items():
+                    noise_m = noises.get(seq)
+                    if noise_m is None:
+                        kalman.update(position)
+                    else:
+                        kalman.update(
+                            position, measurement_noise=noise_m ** 2)
+            else:
+                for position in positions.values():
+                    kalman.update(position)
             positions = dict(zip(positions, kalman.smooth()))
         deltas = []
         used_earlier: set[int] = set()
@@ -2162,6 +2257,19 @@ class DriftMonitor:
         the mean gate are the sag's own, the radius is the
         monitor's own, and the smoother's measurement noise is
         the measured value the smoothing path already uses.
+        When that read also finds no decline, the gate is read
+        a fifth way on the same smoothed leave-one-out
+        positions with each step weighted by its own
+        leave-one-out geometry (:meth:`_loo_raw_revisit_delta`
+        with ``geometry_noise``) — and this read additionally
+        needs five distinct earlier readings among its pairs,
+        the same five the pair gate asks for, counted in spots
+        rather than pairs: the geometry weighting's only
+        false fires on the pinned quiet step pair five or six
+        later readings against one or two earlier ones, one
+        spot compared repeatedly, while every genuine sag it
+        recovers pairs against twenty or more distinct
+        earlier readings.
         """
         if not (floor in self._long_history_restarted
                 and len(long_window) <= self._window):
@@ -2238,6 +2346,30 @@ class DriftMonitor:
                 f"({smooth_pairs} pairs, paired on "
                 f"Kalman-smoothed positions from the other "
                 f"beacons alone) and the mean residual "
+                f"over the {len(long_window)}-reading "
+                f"post-restart history is {long_mean:.2f} dB — "
+                f"the decline the restart cut away is still "
+                f"there in the levels the reference never "
+                f"touched")
+        (geom_delta, geom_delta_se, geom_pairs,
+         geom_distinct) = self._loo_raw_revisit_delta(
+             beacon_id, floor, smoothed=True,
+             positions=loo_positions, geometry_noise=True)
+        if (geom_pairs >= 5
+                and geom_distinct >= 5
+                and geom_delta is not None
+                and geom_delta_se is not None
+                and geom_delta < SAG_DELTA_MAX_DB
+                and geom_delta < SAG_DELTA_MIN_T * geom_delta_se
+                and long_mean < SAG_MEAN_MAX_DB):
+            return (
+                f"the raw RSSI at revisited spots fell "
+                f"{geom_delta:.2f} dB over the whole walk "
+                f"({geom_pairs} pairs against {geom_distinct} "
+                f"distinct earlier readings, paired on "
+                f"Kalman-smoothed positions from the other "
+                f"beacons alone, each step weighted by its own "
+                f"geometry) and the mean residual "
                 f"over the {len(long_window)}-reading "
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
