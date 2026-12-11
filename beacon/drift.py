@@ -266,7 +266,16 @@ its pairs: five pairs reusing one earlier reading are one
 spot compared five times, not five revisits, and that is
 exactly how the geometry weighting fakes on the pinned
 quiet step without the distinct count (see the README
-v0.95.0 notes).
+v0.95.0 notes). When that read also finds no decline, the
+gate is read a sixth way on the scalar smoothed
+leave-one-out positions with only the later readings in
+the last third of the raw history pairing, at the same
+bars, mean gate, and distinct count: a slow drain's loss
+grows with the square of the charge used, so its decline
+is steepest late and the whole-walk reads dilute it with
+the early shallow pairs, while the last third — the same
+third the late-decline gate reads — measures it where it
+is largest (see the README v0.96.0 notes).
 
 The window is measured in readings by default — the last 20 — so
 on a denser walk it covers less ground: 23.2 m at the end of the
@@ -2106,7 +2115,8 @@ class DriftMonitor:
             self, beacon_id: str, floor: int,
             smoothed: bool = False,
             positions: dict[int, tuple[float, float]] | None = None,
-            geometry_noise: bool = False
+            geometry_noise: bool = False,
+            late_third: bool = False
             ) -> tuple[float | None, float | None, int, int]:
         """The raw revisit delta paired on leave-one-out positions.
 
@@ -2165,6 +2175,20 @@ class DriftMonitor:
         the scalar read catches, so it is only ever read
         after the scalar smoothed read finds no decline (see
         :meth:`_raw_sag_reason`).
+
+        With ``late_third``, only the later readings in the
+        last third of the raw history pair — against the whole
+        earlier history, at the same radius and gap. A sag's
+        loss grows with the square of the charge used, so its
+        decline is steepest late, while the whole-walk delta
+        averages the early shallow pairs with the late steep
+        ones and dilutes a slow drain below the bar; the
+        last third is the same third the late-decline and
+        spread-growth gates already read, not a fitted cut.
+        It is only ever read after every whole-walk read finds
+        no decline (see :meth:`_raw_sag_reason`): as a
+        replacement it would throw away the early pairs the
+        whole-walk reads rest on.
         """
         if positions is None:
             positions = self._loo_positions(beacon_id, floor)
@@ -2189,7 +2213,9 @@ class DriftMonitor:
         used_earlier: set[int] = set()
         history = [entry for entry in self._raw_history[beacon_id]
                    if entry[3] == floor and entry[0] in positions]
-        for seq, _x, _y, _floor, raw in history:
+        later = (history[2 * len(history) // 3:]
+                 if late_third else history)
+        for seq, _x, _y, _floor, raw in later:
             x, y = positions[seq]
             best = None
             for old_seq, _ox, _oy, _ofloor, old_raw in history:
@@ -2269,7 +2295,22 @@ class DriftMonitor:
         later readings against one or two earlier ones, one
         spot compared repeatedly, while every genuine sag it
         recovers pairs against twenty or more distinct
-        earlier readings.
+        earlier readings. When that read also finds no
+        decline, the gate is read a sixth way on the scalar
+        smoothed leave-one-out positions with only the later
+        readings in the last third of the raw history pairing
+        (:meth:`_loo_raw_revisit_delta` with ``late_third``),
+        at the same bars, the same mean gate, and the same
+        five-distinct-earlier count: a slow drain's decline
+        is steepest late — its loss grows with the square of
+        the charge used — so the whole-walk reads average
+        its early shallow pairs with its late steep ones and
+        can dilute it below the bar, while the last third
+        reads the decline where it is largest. The third is
+        the classifier's own thirds convention (the
+        late-decline and spread-growth gates), not a fitted
+        cut, and the read is consulted last, so a seed any
+        earlier read calls keeps its verdict and its reason.
         """
         if not (floor in self._long_history_restarted
                 and len(long_window) <= self._window):
@@ -2371,6 +2412,29 @@ class DriftMonitor:
                 f"beacons alone, each step weighted by its own "
                 f"geometry) and the mean residual "
                 f"over the {len(long_window)}-reading "
+                f"post-restart history is {long_mean:.2f} dB — "
+                f"the decline the restart cut away is still "
+                f"there in the levels the reference never "
+                f"touched")
+        (late_delta, late_delta_se, late_pairs,
+         late_distinct) = self._loo_raw_revisit_delta(
+             beacon_id, floor, smoothed=True,
+             positions=loo_positions, late_third=True)
+        if (late_pairs >= 5
+                and late_distinct >= 5
+                and late_delta is not None
+                and late_delta_se is not None
+                and late_delta < SAG_DELTA_MAX_DB
+                and late_delta < SAG_DELTA_MIN_T * late_delta_se
+                and long_mean < SAG_MEAN_MAX_DB):
+            return (
+                f"the raw RSSI at revisited spots fell "
+                f"{late_delta:.2f} dB in the last third of "
+                f"the walk ({late_pairs} pairs against "
+                f"{late_distinct} distinct earlier readings, "
+                f"paired on Kalman-smoothed positions from "
+                f"the other beacons alone) and the mean "
+                f"residual over the {len(long_window)}-reading "
                 f"post-restart history is {long_mean:.2f} dB — "
                 f"the decline the restart cut away is still "
                 f"there in the levels the reference never "

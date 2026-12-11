@@ -1172,6 +1172,63 @@ class LiveTrackerDriftTest(unittest.TestCase):
             self.assertEqual(by_id["D"].verdict, "uncertain",
                              f"quiet seed {seed}")
 
+    def test_raw_route_last_third_pairing_recovers_slow_sag(self):
+        # The raw route's sixth read (v0.96.0): when the
+        # geometry-weighted read also finds no decline, the
+        # same gate is read on the scalar Kalman-smoothed
+        # leave-one-out positions with only the later
+        # readings in the last third of the raw history
+        # pairing — a slow drain's loss grows with the
+        # square of the charge used, so its decline is
+        # steepest late and the whole-walk reads dilute it
+        # with the early shallow pairs. On the
+        # 0.12-per-hour sag over three loops only five seeds
+        # in 200 reach the raw route's guard and mean gate
+        # at all (78 in-sample; 108, 134, 155 and 170 out of
+        # sample), and four already read battery-sag through
+        # an earlier read; seed 170 read noisy, its
+        # whole-walk deltas diluted below the bar, and the
+        # last third falls -1.99 dB over 24 pairs against
+        # 23 distinct earlier readings, so it calls
+        # battery-sag and the reason says which read fired.
+        # That takes the 0.12-per-hour three-loop tally from
+        # 2/6 to 2/7; every other measured cell stands
+        # exactly (the 0.3-per-hour sag at 11/15 on two
+        # loops and 62/58 on three, the 0.12 sag at 11/6 on
+        # five), and the read fires on no quiet step, steady
+        # offset, moved, noisy or healthy walk anywhere it
+        # was measured, so the pinned one-loop tallies above
+        # stand exactly (quiet D 19/18, offset B 7/6). A
+        # seed an earlier read already calls (65, through
+        # the geometry weighting) keeps that reason — the
+        # last-third read is consulted only when every
+        # whole-walk read fails. The neighbouring forms were
+        # measured and rejected: the last third on the
+        # geometry-weighted positions recovers no new seed,
+        # and earliest-earlier, closest-three-mean,
+        # all-pairs, median and gap-weighted pairings on
+        # the geometry-weighted positions recover none
+        # either — seed 170 is the only seed any of them
+        # reaches, and only in its late forms.
+        tracker, _ = _run(build_steps(170, 3, "slow-sag-0.12"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("last third of the walk", by_id["D"].reason)
+        tracker, _ = _run(build_steps(65, 3, "slow-sag"))
+        by_id = {c.id: c for c in tracker.drift_classifications()}
+        self.assertEqual(by_id["D"].verdict, "battery-sag")
+        self.assertIn("each step weighted by its own geometry",
+                      by_id["D"].reason)
+        self.assertNotIn("last third", by_id["D"].reason)
+        for seed in (94, 95, 170):
+            steps = _walk(seed)
+            for step in steps[20:]:
+                step["rssi"]["D"] -= 8.0
+            tracker, _ = _run(steps)
+            by_id = {c.id: c for c in tracker.drift_classifications()}
+            self.assertEqual(by_id["D"].verdict, "uncertain",
+                             f"quiet seed {seed}")
+
 
 class TrackingDriftCliTest(unittest.TestCase):
     def test_demo_with_drift_has_empty_alarms(self):

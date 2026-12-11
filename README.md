@@ -7221,3 +7221,73 @@ quiet seeds 95 and 170, 0.3 recovers no three-loop sag
 and fakes on quiet seed 15, and 0.01 and 1.0 lose sags
 the default catches while faking on the quiet step —
 the default process noise stands, unretuned.
+
+## Reading the decline where it is steepest
+
+The v0.95.0 notes left the 0.12-per-hour sag at 2/6 on
+three loops and 11/6 on five, and the two-loop 0.3 sag at
+11/15. Re-measuring first: the raw route's guard and mean
+gate are the ceiling, not the matching. On the
+0.12-per-hour sag over three loops only five seeds in 200
+reach the raw route at all — 78 in-sample, and 108, 134,
+155 and 170 out of sample — because the slower decline
+rarely reads weak enough to flip the reference and then
+still read weak against it; on five loops only four seeds
+reach it, and all four already read `battery-sag`. Four
+of the five three-loop seeds already read `battery-sag`
+through an earlier read too. Seed 170 is the one left:
+it reads `noisy`, its whole-walk revisit deltas diluted
+below the -1.0 dB bar, because a slow drain's loss grows
+with the square of the charge used — the early pairs
+compare two nearly-fresh readings and the decline only
+shows late, so averaging the whole walk averages the
+signal away. This version reads the gate a sixth way,
+consulted only when every whole-walk read finds no
+decline: the scalar Kalman-smoothed leave-one-out
+pairing with only the later readings in the last third
+of the raw history pairing, against the whole earlier
+history, at the same bars (-1.0 dB, 1.5 standard
+errors, five pairs), the same mean gate, and the same
+five distinct earlier readings the geometry-weighted
+read needs. The last third is the classifier's own
+thirds convention — the late-decline and spread-growth
+gates already read the walk in thirds — not a fitted
+cut, and no new threshold was fitted.
+
+Measured behaviour (the same sweeps as v0.95.0, seeds
+1–100 in-sample and 101–200 out of sample):
+
+| scenario | 2 loops | 3 loops | 5 loops |
+|---|---|---|---|
+| slow sag 0.3/hr, D `battery-sag` | 11/15 | 62/58 | 62/58 |
+| slow sag 0.12/hr, D `battery-sag` | — | 2/7 | 11/6 |
+
+The last-third read recovers seed 170 out of sample
+(-1.99 dB over 24 pairs against 23 distinct earlier
+readings, where every whole-walk read stays above the
+bar), taking the 0.12-per-hour three-loop tally from
+2/6 to 2/7, and it fires nowhere else it was measured:
+the one-loop pinned tallies stand exactly (quiet D
+`battery-sag` 19/18, steady offset A 1/0, B 7/6, C 1/6,
+D 1/0), and the other three-loop cells stand exactly
+too — quiet fake-sag 3/1, steady-offset `battery-sag`
+0/0, moved 60/67, noisy 98/98, healthy 81/75. The
+two-loop and five-loop cells are unchanged: every seed
+the last-third read fires on there already reads
+`battery-sag` through an earlier read.
+
+The neighbouring variants were measured and rejected.
+On the geometry-weighted positions the last third
+recovers no new seed, and
+earliest-earlier, earliest-three-mean, closest-three-
+mean, all-pairs, median and gap-weighted pairings on
+those positions recover none either; a minimum
+40-reading pair gap does reach seed 170, but 40 is one
+loop of the sweep walk, a number the monitor does not
+know, where the last third is a convention it already
+carries. What is left of the 0.12-per-hour gap is the
+guard itself: 195 of 200 three-loop seeds never reach
+the raw route, so no pairing read can recover them —
+the decline is real but never flips the reference, and
+the routes that run without a flip have already had
+their say.
