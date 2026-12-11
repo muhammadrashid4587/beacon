@@ -7832,3 +7832,79 @@ on the same thirds; it is evidence with a clock in it,
 such as whether the reported decline and the observed fall
 happen at the same time, which neither the pair deltas nor
 the thirds currently ask.
+
+## No timing alignment check: the fall's clock does not separate the band either
+
+The v0.103.0 notes ended by naming the next candidate
+honestly: evidence with a clock in it, whether the reported
+decline and the observed fall happen at the same time. A
+drain's loss grows with the square of the charge used, so
+its fall should be spread across the walk and steepest
+late, tracking the predicted-loss curve; a step's fall
+happens all at once, whenever the step lands, while a
+drifting reporting bias predicts a smooth curve the RSSI
+never wrote. This version measured that alignment on the
+same populations v0.103.0 used — the 42 genuine walks the
+consistent-fall band fired on (seeds 1-50) and the 17
+lying-telemetry confounders it fired on (seeds 1-30) — and
+it ships no classifier change: every timing statistic
+either keeps the fakes, loses the drains, or separates
+backwards.
+
+Measured behaviour (v0.104.0): splitting each walk into
+quarters and reading the residual fall between consecutive
+quarter means (reconstructed against the true positions —
+the best case, since the classifier only ever holds
+consensus positions), a veto on any single quarter
+transition carrying more than half the total fall keeps
+6 of 42 genuine band walks and passes 0 of 17 confounders;
+at three quarters it keeps 23 of 42 and passes 2 of 17.
+The drains fail it because their total fall is small
+against 2 dB of reading noise plus the dying battery's own
+extra noise, so one noisy quarter transition routinely
+carries most of the measured fall even when the true
+decline is smooth. Reading only the middle transition —
+the one a halfway step crosses — looks better (27 of 42
+kept, 0 of 17 passed), but that is an artefact of the
+confounder construction, which places its step halfway by
+design; a step landing in the first or last quarter puts
+its fall in an outer transition and walks straight past a
+middle-only check, which is why the general form above is
+the honest one. Comparing shapes directly does no better:
+the L1 distance between the observed quarter-fall shares
+and the predicted-loss quarter shares is under 1.0 for
+27 of 42 genuine walks and 2 of 17 confounders, so that
+gate trades 15 drains for 15 fakes. And the two simplest
+alignments separate backwards or not at all: the
+correlation between residual and predicted loss is
+stronger for the confounders (median -0.43) than for the
+drains (median -0.27), because a clean step plus a smooth
+bias is a tidier curve than a noisy dying battery, while
+the regression slope of residual on predicted loss sits
+near the model's -1 for both (medians -0.97 genuine,
+-1.09 confounder) — the cap in v0.102.0 already extracts
+what the slope knows.
+
+There is also a structural gap the measurement exposes:
+`observe_battery` stores reported levels with no sequence
+number, so the monitor cannot currently align a report
+with the readings around it at all — in the simulator
+reports arrive once per step and index alignment happens
+to hold, but dropouts and sparser real reporting break it.
+Timing evidence would need that plumbing before it could
+even be read, and the numbers above say the reading would
+not separate the band if it existed. So the band stays as
+v0.102.0 left it, with no timing check, and the canonical
+tallies are unchanged by construction rather than by
+recount: no classifier code moved. Two walks pin the
+rejection. Seed 33's four-loop 0.12-per-hour sag fires
+through the band with one quarter transition carrying
+1.41 times its total measured fall — any majority-share
+veto kills a genuine drain — while seed 17's 3 dB step
+under a -0.65 drifting bias fires through the band with a
+maximum quarter share of 0.55, smoother in time than most
+of the drains. What is left is not another statistic on
+the same walks; it is evidence the walk does not contain,
+such as a second device re-walking the ward after the
+verdict, which would read a step as a level and a drain
+as a continuing fall.
