@@ -1,4 +1,4 @@
-"""Battery telemetry as drift evidence (v0.100.0).
+"""Battery telemetry as drift evidence (v0.100.0-v0.102.0).
 
 The raw route's mean gate stays at -1.5 dB on pair evidence
 alone (v0.98.0/v0.99.0: in the [-1.5, -1.0) band steps
@@ -187,6 +187,73 @@ class TelemetryBandTest(unittest.TestCase):
             loss = monitor.battery_telemetry_loss_db("D")
             self.assertIsNotNone(loss)
             self.assertLess(loss, 0.1)
+
+    def test_consistent_fall_band_recovers_sags(self):
+        # Seed 22 (0.12/hr, five loops) and seed 12 (0.12/hr,
+        # four loops) sit in the consistent-fall band: strong
+        # telemetry, a long mean weaker than the reference but
+        # not past the relaxed -1.0 dB gate (the restart
+        # absorbed part of the decline), and a raw fall no
+        # larger than the loss the reports predict. Both read
+        # noisy before v0.102.0; the band recovers them. Seed
+        # 19's mean reads positive against the reference, so
+        # the sign gate still keeps it out — pinned as the
+        # band's edge, not tuned away.
+        for seed, loops in [(22, 5), (12, 4)]:
+            walk = run_walk(seed, loops, "slow-sag-0.12",
+                            telemetry=BatteryTelemetry())
+            self.assertEqual(walk.verdict_d, "battery-sag",
+                             (seed, loops))
+        walk = run_walk(19, 5, "slow-sag-0.12",
+                        telemetry=BatteryTelemetry())
+        self.assertEqual(walk.verdict_d, "noisy")
+
+    def _bias_walk_verdict(self, seed, step_db, drift,
+                           noisy=False):
+        # A step change halfway through a two-loop walk, with
+        # a reporting bias drifting down over the walk so the
+        # reported decline predicts ~1.9 dB of loss the RSSI
+        # never wrote — the lying-telemetry confounder.
+        steps = build_steps(seed, 2,
+                            "noisy" if noisy else "healthy")
+        rng = random.Random(seed + 2000)
+        telemetry = BatteryTelemetry()
+        reports = []
+        for i in range(len(steps)):
+            biased = 0.85 - drift * i / (len(steps) - 1)
+            reported = telemetry.report(max(0.0, biased), rng)
+            reports.append({"D": reported}
+                           if reported is not None else None)
+        for step in steps[len(steps) // 2:]:
+            step["rssi"]["D"] -= step_db
+        beacons = default_beacons()
+        monitor = DriftMonitor(beacons)
+        tracker = LiveTracker(PositioningEngine(beacons),
+                              drift_monitor=monitor)
+        for i, step in enumerate(steps):
+            tracker.feed(step["rssi"], float(i),
+                         battery=reports[i])
+        return monitor.classify("D")
+
+    def test_consistency_cap_blocks_unexplained_step(self):
+        # A 3 dB step with a drifting reporting bias (seed 9):
+        # the mean sits in the consistent-fall band and raw
+        # reads pass their bars, but every passing fall
+        # exceeds the ~1.9 dB the reports predict — the step
+        # is larger than the telemetry story, so the cap
+        # keeps it out. A 2 dB step on seed 11 is blocked the
+        # same way, and with no step at all (seed 4) or only
+        # extra noise (seed 6) the sign gate and cap together
+        # add no fake sag.
+        for seed, step_db in [(9, 3.0), (11, 2.0), (4, 0.0)]:
+            result = self._bias_walk_verdict(seed, step_db, 0.45)
+            self.assertNotEqual(result.verdict, "battery-sag",
+                                (seed, step_db))
+            self.assertGreaterEqual(
+                result.battery_telemetry_loss_db, 1.5)
+        result = self._bias_walk_verdict(6, 0.0, 0.45,
+                                         noisy=True)
+        self.assertEqual(result.verdict, "noisy")
 
     def test_classification_carries_predicted_loss(self):
         steps = build_steps(37, 2, "slow-sag")

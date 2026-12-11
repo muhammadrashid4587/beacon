@@ -298,7 +298,17 @@ decline was, which is where a slow drain on a long walk was
 lost. A step change whose battery drains normally predicts
 near-zero loss and opens neither. The pair bars do not move,
 and without telemetry nothing changes at all: every pinned
-tally stands.
+tally stands. Even at -1.0 dB the mean gate is the binding
+constraint on most remaining misses — a reference restart
+absorbs part of the decline into the mean, so a genuine drain
+can sit at -0.3 dB against the current reference while its
+raw pairs fall past the bars — so in the band [-1.0, 0.0) dB,
+weaker than the reference at all but not past the relaxed
+gate, a read may fire when the fall it observes does not
+exceed the loss the reports predict: the telemetry accounts
+for at least the whole observed decline, which a step the
+reports do not explain cannot say (see the README v0.102.0
+notes).
 Telemetry is read as a start-versus-end comparison (the mean of
 the first five reports against the last five), so a constant
 reporting bias cancels; a bias that drifts over the walk does
@@ -566,6 +576,23 @@ SAG_MEAN_MAX_DB = -1.5
 # and a constant reporting bias cancels.
 TELEMETRY_PREDICTED_LOSS_MIN_DB = 1.5
 TELEMETRY_RELAXED_MEAN_MAX_DB = -1.0
+# The consistent-fall band: when telemetry is strong and the
+# long mean sits in [-1.0, 0.0) dB — weaker than the current
+# reference at all (the sign gate), but not past the relaxed
+# mean gate, because a reference restart absorbed part of the
+# decline into the mean — a raw read may still fire, but only
+# when the fall it observes does not exceed the loss increase
+# the reported decline predicts. The pair delta is a diluted
+# read of the whole decline (earlier readings are not all from
+# the walk's start, later ones not all from its end), so a
+# genuine drain's observed fall sits under its prediction,
+# while a step the reports do not explain falls further than
+# they predict. Dropping the mean gate outright was measured
+# and rejected: a healthy or noisy beacon with a drifting
+# reporting bias then fakes a sag on 8 and 5 of 30 walks, and
+# a 2 dB step on 24 of 30 — the mean gate, even at the sign,
+# is what keeps those out (see the README v0.102.0 notes).
+TELEMETRY_CONSISTENT_MEAN_MAX_DB = 0.0
 TELEMETRY_EDGE_REPORTS = 5
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
@@ -2385,7 +2412,14 @@ class DriftMonitor:
         notes), but a step whose battery reports a normal drain
         predicts near-zero loss and never opens this route, so
         the telemetry is what separates the drain the guard was
-        hiding from the step the guard was excluding. The caller
+        hiding from the step the guard was excluding. Strong
+        telemetry also opens the consistent-fall band: a long
+        mean in [-1.0, 0.0) dB — weaker than the reference at
+        all, the sign gate, but not past the relaxed mean gate
+        because the restart absorbed part of the decline — may
+        fire a read whose observed fall does not exceed the
+        predicted loss increase, and no other read there (see
+        the README v0.102.0 notes). The caller
         supplies the long
         history's mean: the same number whether it is read off
         the post-restart history at the end of the walk or off
@@ -2476,15 +2510,42 @@ class DriftMonitor:
             return None
         mean_gate = (TELEMETRY_RELAXED_MEAN_MAX_DB
                      if telemetry_strong else SAG_MEAN_MAX_DB)
-        if long_mean >= mean_gate:
+        # The consistent-fall band: strong telemetry, and a
+        # long mean weaker than the reference at all but not
+        # past the relaxed gate — the band a reference restart
+        # leaves a genuine drain in when it absorbs part of
+        # the decline into the mean. There a read fires only
+        # when its observed fall does not exceed the predicted
+        # loss increase (see TELEMETRY_CONSISTENT_MEAN_MAX_DB);
+        # past the relaxed gate the route is exactly as it was,
+        # cap included nowhere, so no verdict it already
+        # reached can be lost to the cap.
+        consistent_band = (
+            telemetry_strong
+            and mean_gate <= long_mean
+            < TELEMETRY_CONSISTENT_MEAN_MAX_DB)
+        if long_mean >= mean_gate and not consistent_band:
             return None
+
+        def consistent(delta: float) -> bool:
+            return (not consistent_band
+                    or -delta <= telemetry_loss)
         # When the verdict rests on telemetry — the relaxed mean
         # gate, or the route opening past the guard at all — the
         # reason says so: a reader must be able to tell which
         # evidence carried the call.
         telemetry_note = ""
-        if telemetry_strong and (not guard_active
-                                 or long_mean >= SAG_MEAN_MAX_DB):
+        if consistent_band:
+            telemetry_note = (
+                f", and its reported battery decline predicts "
+                f"{telemetry_loss:.2f} dB of RSSI loss increase "
+                f"— at least the fall the pairs observe, so "
+                f"the telemetry accounts for the whole decline "
+                f"the mean gate cannot see past the restarted "
+                f"reference")
+        elif telemetry_strong and (not guard_active
+                                   or long_mean
+                                   >= SAG_MEAN_MAX_DB):
             telemetry_note = (
                 f", and its reported battery decline predicts "
                 f"{telemetry_loss:.2f} dB of RSSI loss increase "
@@ -2505,7 +2566,7 @@ class DriftMonitor:
                 and raw_delta_se is not None
                 and raw_delta < SAG_DELTA_MAX_DB
                 and raw_delta < SAG_DELTA_MIN_T * raw_delta_se
-                and long_mean < mean_gate):
+                and consistent(raw_delta)):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{raw_delta:.2f} dB over the whole walk "
@@ -2521,7 +2582,7 @@ class DriftMonitor:
                 and wide_delta_se is not None
                 and wide_delta < SAG_DELTA_MAX_DB
                 and wide_delta < SAG_DELTA_MIN_T * wide_delta_se
-                and long_mean < mean_gate):
+                and consistent(wide_delta)):
             return (
                 f"the raw RSSI at revisited spots within "
                 f"{RAW_REVISIT_WIDE_RADIUS_M:.1f} m fell "
@@ -2539,7 +2600,7 @@ class DriftMonitor:
                 and loo_delta_se is not None
                 and loo_delta < SAG_DELTA_MAX_DB
                 and loo_delta < SAG_DELTA_MIN_T * loo_delta_se
-                and long_mean < mean_gate):
+                and consistent(loo_delta)):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{loo_delta:.2f} dB over the whole walk "
@@ -2557,7 +2618,7 @@ class DriftMonitor:
                 and smooth_delta_se is not None
                 and smooth_delta < SAG_DELTA_MAX_DB
                 and smooth_delta < SAG_DELTA_MIN_T * smooth_delta_se
-                and long_mean < mean_gate):
+                and consistent(smooth_delta)):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{smooth_delta:.2f} dB over the whole walk "
@@ -2577,7 +2638,7 @@ class DriftMonitor:
                 and geom_delta_se is not None
                 and geom_delta < SAG_DELTA_MAX_DB
                 and geom_delta < SAG_DELTA_MIN_T * geom_delta_se
-                and long_mean < mean_gate):
+                and consistent(geom_delta)):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{geom_delta:.2f} dB over the whole walk "
@@ -2599,7 +2660,7 @@ class DriftMonitor:
                 and late_delta_se is not None
                 and late_delta < SAG_DELTA_MAX_DB
                 and late_delta < SAG_DELTA_MIN_T * late_delta_se
-                and long_mean < mean_gate):
+                and consistent(late_delta)):
             return (
                 f"the raw RSSI at revisited spots fell "
                 f"{late_delta:.2f} dB in the last third of "

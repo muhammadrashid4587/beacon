@@ -147,7 +147,11 @@ library, no dependencies, no BLE hardware needed.
   at least 1.5 dB of loss lets the raw route read its mean gate
   at -1.0 dB and opens it past its restart guard on a longer
   walk, separating a drain from a step change in the band
-  where the pair deltas cannot.
+  where the pair deltas cannot; and in the band above that
+  gate, where a reference restart absorbed part of the decline
+  into the mean, a fall no larger than the loss the reports
+  predict still counts, because the telemetry accounts for
+  the whole observed decline.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -7679,3 +7683,85 @@ quietly — the verdict's reason and
 call, so a ward can check the beacon that claimed to be
 dying, and a step with an honestly reporting battery remains
 exactly as excluded as it was before telemetry existed.
+
+## The consistent fall: telemetry accounts for the whole decline
+
+The v0.101.0 notes left most of the remaining five-loop
+0.12-per-hour misses reading `noisy` — 57 of 200 — with the
+pair bars and the relaxed mean gate deciding them. Measuring
+which of the two decides found it is almost always the mean
+gate. On seeds 1-50 with telemetry, 9 of the 10 five-loop
+noisy misses, all 31 of the four-loop noisy misses and all
+14 of the two-loop 0.3-per-hour noisy misses have a long
+mean at or above the relaxed -1.0 dB gate, while their raw
+pair reads pass the bars. The mean is read against the
+current consensus reference, and a reference restart absorbs
+part of the decline into it, so a genuine drain can sit at
+-0.3 dB against the reference while its raw levels — which
+never restart — fall past the bars and its reported battery
+decline predicts 2.3 to 3.9 dB of loss increase.
+
+Dropping the mean gate where telemetry is strong was measured
+and rejected. The pair reads pass their bars on healthy
+walks often enough that the gate is load-bearing: with a
+reporting bias drifting -0.45 over a two-loop walk
+(predicting about 1.9 dB of loss the RSSI never wrote), no
+mean gate at all would fake `battery-sag` on 6 of 30 healthy
+walks and 18 of 30 with a 2 dB step halfway, against 0 and 2
+today. What ships instead is the band the restart leaves
+behind. When telemetry predicts at least 1.5 dB and the long
+mean sits in [-1.0, 0.0) dB — weaker than the reference at
+all, the sign gate, but not past the relaxed gate — a raw
+read may fire only when the fall it observes does not exceed
+the loss increase the reports predict. The pair delta is a
+diluted read of the whole decline (earlier readings are not
+all from the walk's start, later ones not all from its end),
+so a genuine drain's observed fall sits under its
+prediction; a step larger than the telemetry story falls
+further than the reports predict and the cap keeps it out.
+Past the relaxed gate nothing changes, cap included nowhere,
+so no verdict the route already reached can be lost to it,
+and with no telemetry, or a prediction under 1.5 dB, nothing
+changes at all — the canonical fake scenarios predict at
+most 0.06 dB (v0.100.0), so their tallies stand exactly, by
+construction rather than by recount.
+
+Measured behaviour (v0.102.0, D `battery-sag` with telemetry,
+seeds 1-50 in-sample and 101-150 out of sample):
+
+| scenario | loops | v0.101.0 | v0.102.0 |
+|---|---|---|---|
+| slow sag 0.12/hr | 5 | 38/26 | 47/43 |
+| slow sag 0.12/hr | 4 | 7/8 | 24/24 |
+| slow sag 0.3/hr | 2 | 28/18 | 41/31 |
+| slow sag 0.3/hr | 3 | 47/44 | 50/50 |
+
+Seed 22's five-loop and seed 12's four-loop 0.12-per-hour
+sags, both `noisy` before, are recovered through the band —
+pinned by tests — while seed 19's five-loop sag, whose mean
+reads positive against the reference, still reads `noisy`:
+the sign gate is the band's edge. What is left is mostly
+walks whose mean the restart absorbed past zero, or whose
+pair reads genuinely do not pass; no threshold was moved to
+reach them.
+
+The confounder price grows where the band opens, and is
+stated the same way. On two-loop walks with a reporting bias
+drifting -0.45 (predicted loss about 1.9 dB), seeds 1-30 and
+31-60: no step stays 0 and 0 fake sags, and extra noise
+alone stays 0 and 0 — the sign gate and cap together add
+nothing there. A 2 dB step halfway rises 2 to 7 in-sample
+and 1 to 2 out; a 3 dB step rises 13 to 15 and 8 to 14; a
+4 dB step, already mostly through the relaxed gate, rises
+24 to 24 and 27 to 28. A larger lie — bias drifting -0.65,
+predicting about 3.5 dB, the size of a genuine sag's
+prediction — with a 3 dB step rises 13 to 23 and 8 to 17:
+the cap can only ask that the fall not exceed the story,
+and a story that big covers a 3 dB step. That is the same
+honest price as v0.101.0, one band wider: telemetry is
+trusted where the mean is silent, the verdict's reason says
+when the band carried the call, and a step with an honestly
+reporting battery remains exactly as excluded as it was
+before telemetry existed. A 3 dB step whose passing falls
+all exceed its predicted loss (seed 9) stays out through
+the cap — also pinned.
