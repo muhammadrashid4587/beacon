@@ -191,7 +191,11 @@ library, no dependencies, no BLE hardware needed.
   does not, so no growth gate ships — but a peer-blocked
   early drain is worth the third loop, read for everyone,
   while a peer-blocked late drain is dark already and
-  walking will not rescue it.
+  walking will not rescue it. Nor does a lower threshold
+  rescue it (v0.116.0): the 2.5 dB peer-blocked rescue
+  that looked free in sample buys one genuine
+  confirmation for six fakes on fresh seeds, so the
+  3 dB gate stands at both lengths.
   Geometry is measured too (v0.110.0): refutation survives
   an offset or jittered re-walk path, a noisier device and
   a beacon moved between walks, while confirmation swings
@@ -8880,3 +8884,69 @@ at all — a peer-blocked early drain is the walk most
 likely to turn, a peer-blocked late drain will not, so
 check the beacon instead — and a refutation still needs
 none of it.
+
+## The 2.5 dB rescue was the seeds: peer rescue out of sample
+
+v0.115.0 left one tempting number unshipped: on seeds
+1-60, lowering the three-loop peer-excess threshold to
+2.5 dB for walks the 3.0 dB gate alone blocked at two
+loops would have rescued 14 genuine confirmations
+against the same 6 fakes the standard read-at-three
+rescued — five extra genuine, no extra fakes. It was
+recorded and not shipped because the threshold was
+fitted on the measurement itself. This version ran the
+identical measurement on fresh seeds 61-120 — canonical,
+offset-away, jitter, noise-4 and moved-away variants,
+genuine drains at charge 0.60 and 0.36 and the
+drifting-bias fake, two loops against three on the same
+walks. The in-sample counts replicate exactly under
+this harness (blocked 22 genuine / 46 fake, standard
+rescue 9 / 6, 2.5 dB rescue 14 / 6), so the fresh
+numbers are the same measurement, not a new one. No
+classifier code moved; the rescue is measured and
+rejected.
+
+Out of sample the trade inverts (peer-blocked at two
+loops, then confirmed at three; genuine is both charges
+combined):
+
+| seeds | blocked genuine / fake | standard rescue | 2.5 dB rescue |
+|---|---|---|---|
+| 1-60 (in sample) | 22 / 46 | 9 / 6 | 14 / 6 |
+| 61-120 (fresh) | 22 / 49 | 13 / 3 | 14 / 9 |
+
+The lower threshold buys one extra genuine confirmation
+with six extra fakes. As a policy on the whole
+read-at-three cell it moves genuine 453 to 454 of 600
+and fakes 28 to 34 of 300. The five extra genuine
+rescues in sample were the threshold fitting the seeds:
+four of the five were late drains whose excess sat
+frozen in the 2.5-3.0 dB band because the beacon was
+already dark, and out of sample that band holds one
+such genuine walk — seed 110 at charge 0.36, excess
+2.72 dB at two loops and 2.63 at three, telemetry
+prediction unchanged — against six fakes whose excess
+grew into it, seed 65 with D moved away (2.51 to
+2.92 dB) and seed 68 on the offset-away loop (2.12 to
+2.57 dB) among them, indistinguishable from the
+genuine rescue by every number the gate reads. Split
+by charge, the standard rescue is again all early
+drains (13 of 14 peer-blocked charge-0.60 walks, seed
+61 among them at an excess growing 2.00 to 4.05 dB;
+0 of 8 charge-0.36), and the 2.5 dB band adds nothing
+there at all — its one genuine rescue is the dark late
+drain.
+
+Across both seed ranges the picture is the same:
+blocked 44 genuine / 95 fake, standard rescue 22 / 9,
+2.5 dB rescue 28 / 15 — six extra genuine for six
+extra fakes, a trade no confirmation gate in this
+series has ever taken, and one that breaks the
+zero-new-fakes construction besides. The 3.0 dB gate
+stands at both lengths, and v0.115.0's guidance stands
+with it: if a third loop is worth walking, walk it
+before reading the outcome at all — a peer-blocked
+early drain is the walk most likely to turn, a
+peer-blocked late drain is dark already and no
+threshold rescues it, so check the beacon instead —
+and a refutation still needs none of it.
