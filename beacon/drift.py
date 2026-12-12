@@ -580,7 +580,12 @@ SAG_MEAN_MAX_DB = -1.5
 # The start and end levels are means of the first and last five
 # reports (the monitor's minimum-samples convention), so
 # reporting noise and whole-percent quantisation average down
-# and a constant reporting bias cancels.
+# and a constant reporting bias cancels. The means stay
+# uniform deliberately: weighting each edge toward its outer
+# end recovers sparse-reporting confirmations but amplifies a
+# drifting reporting bias by the same mechanism, creating new
+# fake sags in the sparse confounder cells (measured and
+# rejected, v0.108.0).
 TELEMETRY_PREDICTED_LOSS_MIN_DB = 1.5
 TELEMETRY_RELAXED_MEAN_MAX_DB = -1.0
 # The consistent-fall band: when telemetry is strong and the

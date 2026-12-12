@@ -8165,3 +8165,79 @@ walk and confirmations are lost (16 of 30 past the gate);
 whether recency-weighted edges recover those without opening
 the band is still a measurement, not a threshold to move
 here.
+
+## No recency-weighted edges: the sparse recovery and the fake are the same amplification
+
+The v0.107.0 notes ended with the sparse-reporting side of
+the span question: at stride 8 the span is long but the edge
+means sit inside the walk, so a genuine drain at charge 0.36
+predicts only 1.51 dB mean and clears the 1.5 dB confirmation
+gate on 16 of 30 re-walks, against 30 of 30 dense. This
+version measured the candidate fix — weighting each edge
+toward its outer end, linearly by report order (5,4,3,2,1
+and 1,2,3,4,5) or by sequence distance from the edge
+(exp(-distance/tau) for tau 8 and 16 steps, reading the
+v0.106.0 stamps) — and ships no classifier change: every
+weighting that recovers the sparse genuine cell also
+amplifies a drifting reporting bias past a bar it currently
+fails, because a monotonic reported decline is the only
+thing either statistic can see.
+
+The recovery is real. Measured behaviour (v0.108.0, the
+v0.105.0 re-walk cells, seeds 1-30, telemetry leg): the
+charge-0.36 drain at stride 8 goes from 16 of 30 past the
+gate uniform to 30 of 30 under every weighting (mean
+prediction 1.51 dB uniform, 1.90 linear, 2.34 at tau 8, 2.03
+at tau 16, against 2.77 dense), and the earlier charge-0.60
+drain at stride 8 goes from 0 of 30 to 23 of 30 at tau 8
+(3 of 30 at tau 16). Stopped-bias refutations survive every
+weighting (30 of 30 under the 0.5 dB bar, dense and at
+stride 8). The price is on the other side of the same cells.
+The still-drifting-bias re-walk, dense, predicts 0.82-1.35
+dB uniform and crosses the gate on 2 of 30 seeds under
+linear weights (seed 1: 1.35 to 1.53 dB); tau 16 keeps that
+cell under the gate in sample (max 1.39 dB) but not out of
+it — seed 59 of seeds 31-60 sits at 1.498 dB uniform and
+the weighting alone carries it to 1.533. A sparse lying
+reporter crosses more plainly: bias drifting -0.45 from
+0.85 at stride 8 predicts 0.97 dB mean uniform, 0 of 30
+past the gate, and 1.53 dB at tau 8, 19 of 30 past it
+(seed 1: 1.00 to 1.58 dB, span 1-73, so the v0.107.0 guard
+does not stand in front of it and the weighted telemetry
+would confirm the fake).
+
+At the classifier level the dense confounder verdicts do
+not move — a -0.45 or -0.65 drifting bias already predicts
+past the gate dense, so the sag tallies stand exactly (0
+with no step or extra noise, 7, 15 and 24 for 2, 3 and 4 dB
+steps, 23 for a 3 dB step under -0.65, seeds 1-30) — but
+the sparse verdicts do, through the consistent-fall cap as
+much as the gate. Tau 16 at stride 4 takes the 2 dB step
+under a -0.45 bias from 1 to 4 fake sags of 30 and the 3 dB
+step from 9 to 13; at stride 8 the 3 dB step under a -0.65
+bias goes from 15 to 18. Seed 19 of that cell is the pin:
+uniform edges predict 1.81 dB, past the gate already, but
+the observed fall exceeds the prediction and the cap keeps
+the verdict `healthy`; tau-16 weights predict 2.48 dB, the
+fall fits under the larger story, and the same walk reads
+`battery-sag`. Gating the weighting to sparse reports only
+spares the dense cells by construction and nothing else —
+the stride-8 fakes above are sparse already, and the gate
+would be a discontinuity fitted to the canonical drift
+size: a -0.50 drift at stride 8 crosses the telemetry gate
+on 47 of 60 seeds at tau 16 against 0 uniform. A beacon
+reporting slightly sparser would carry stronger evidence
+for the same decline, which is backwards.
+
+So the uniform edge means stay, and the canonical tallies
+are unchanged by construction rather than by recount: no
+classifier code moved. What sparse reporting costs stays
+visible instead of corrected — the classification carries
+the report count and span its prediction came from
+(v0.106.0), and a stride-8 confirmation that lands
+inconclusive says why. What could recover those
+confirmations without amplifying the lie is not a weighting
+of the same reports; it is evidence the reports do not
+contain, the same conclusion the band reached in v0.104.0
+and the re-walk answered in v0.105.0 — walk it again, or
+report more often.
