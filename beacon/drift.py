@@ -614,6 +614,28 @@ TELEMETRY_EDGE_REPORTS = 5
 # prediction between here and the 1.5 dB gate is inconclusive,
 # never a refutation.
 REWALK_REFUTED_TELEMETRY_MAX_DB = 0.5
+# The minimum span, in report sequence steps between the
+# re-walk's first and last battery reports, for its telemetry
+# leg to decide anything. The predicted loss compares the
+# first and last five reports, so on a short span the two edge
+# means sit close together and even a genuine drain predicts
+# almost nothing: read per step on a live re-walk (v0.107.0),
+# every genuine drain (seeds 1-30) read refuted at some early
+# step before confirming, 17 of 30 still did at span 20 and
+# 3 of 30 at span 25, and none at span 35 or beyond, while
+# the step re-walks never confirmed at any span. Forty steps
+# — one loop of the default walk, whose one-loop re-walk
+# already decided nothing (v0.105.0) — keeps the guard clear
+# of the measured edge. It only ever turns a decisive outcome
+# inconclusive, never the reverse, so it cannot manufacture a
+# confirmation or a refutation; and it reads the sequence
+# stamps, so a re-walk classification written before v0.106.0
+# (no stamps) keeps the unguarded rule, there being no span
+# to judge. The span is steps, not time: it assumes the
+# re-walk is sampled at a cadence comparable to the measured
+# walks, the same assumption the edge-mean prediction itself
+# already makes.
+REWALK_MIN_REPORT_SPAN = 40
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
@@ -1628,9 +1650,15 @@ def confirm_battery_sag(first: DriftClassification,
     zero predicts about 1.2 dB, so the middle band is where
     both honest limits live), strong telemetry the RSSI does
     not corroborate, or flat reports on a re-walk that reads
-    sag anyway. A first verdict that is not ``battery-sag``
-    has nothing to confirm and is inconclusive by construction.
-    The two classifications must name the same beacon.
+    sag anyway. A re-walk whose battery reports span fewer
+    than ``REWALK_MIN_REPORT_SPAN`` sequence steps is also
+    inconclusive however its prediction reads: the edge means
+    sit too close together for a genuine drain to predict
+    anything yet, so a short span refutes drains it has not
+    watched long enough (measured v0.107.0). A first verdict
+    that is not ``battery-sag`` has nothing to confirm and is
+    inconclusive by construction. The two classifications must
+    name the same beacon.
     """
     if first.id != rewalk.id:
         raise ValueError(
@@ -1663,6 +1691,21 @@ def confirm_battery_sag(first: DriftClassification,
             "re-walk carried too few battery reports to "
             "compare: a re-walk without telemetry cannot "
             "separate a continuing drain from a level step")
+    if (rewalk.battery_report_first_seq is not None
+            and rewalk.battery_report_last_seq is not None
+            and rewalk.battery_report_last_seq
+            - rewalk.battery_report_first_seq
+            < REWALK_MIN_REPORT_SPAN):
+        span = (rewalk.battery_report_last_seq
+                - rewalk.battery_report_first_seq)
+        return outcome(
+            "inconclusive",
+            f"re-walk battery reports span only {span} steps "
+            f"(under the {REWALK_MIN_REPORT_SPAN}-step minimum): "
+            "the first and last report means sit too close "
+            "together for a continuing drain to predict "
+            "anything yet, so this re-walk has not watched "
+            "long enough to decide — walk it again, longer")
     if telemetry >= TELEMETRY_PREDICTED_LOSS_MIN_DB:
         if (rewalk.verdict == "battery-sag"
                 or rewalk.mean_residual_db <= SAG_MEAN_MAX_DB):

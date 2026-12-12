@@ -5060,7 +5060,8 @@ class TestLiveTrackExport(unittest.TestCase):
                                  "beacons_excluded,coverage,battery,"
                                  "forecasts,forecast_alerts,"
                                  "drift_alarms,drift_alerts,"
-                                 "drift_classifications,device")
+                                 "drift_classifications,device,"
+                                 "rewalk_confirmations")
 
     def _planned_track(self):
         """Feed the default walk through a tracker with a

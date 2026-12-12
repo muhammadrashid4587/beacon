@@ -73,7 +73,8 @@ from dataclasses import dataclass, replace
 from .battery import BatteryModel
 from .beacon import Beacon
 from .deployment import DeploymentPlan, plan_deployment
-from .drift import DriftAlarm, DriftClassification, DriftMonitor
+from .drift import (DriftAlarm, DriftClassification, DriftMonitor,
+                    RewalkConfirmation, confirm_battery_sag)
 from .engine import PositioningEngine
 from .rssi import distance_to_rssi
 from .schedule import (REASON_DARK, REASON_LOSS, REASON_NEVER, REASON_NOISE)
@@ -334,6 +335,19 @@ class LivePosition:
     hint, not a diagnosis — the monitor's reference is the
     track's own estimate, not ground truth — so it rides on the
     position for inspection, never inside the alert text.
+    ``rewalk_confirmations`` is, for each prior ``battery-sag``
+    verdict the tracker was given as ``rewalk_of``, what this
+    track so far says about it (confirmed, refuted or
+    inconclusive, with the re-walk numbers) — empty when the
+    tracker is not a re-walk of any prior verdict, so an
+    ordinary track is unaffected. Early steps read
+    inconclusive until the re-walk's reports can be compared
+    and span the minimum sequence (see
+    ``REWALK_MIN_REPORT_SPAN`` — without it every genuine
+    drain read refuted at some early step); the outcome is
+    recomputed per step, never latched, so a dashboard sees
+    the evidence arrive rather than a verdict appearing from
+    nowhere at the end.
     """
 
     t: float
@@ -350,6 +364,7 @@ class LivePosition:
     drift_alarms: tuple[DriftAlarm, ...] = ()
     drift_alerts: tuple[str, ...] = ()
     drift_classifications: tuple[DriftClassification, ...] = ()
+    rewalk_confirmations: tuple[RewalkConfirmation, ...] = ()
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output and dashboards."""
@@ -376,6 +391,8 @@ class LivePosition:
             "drift_alerts": list(self.drift_alerts),
             "drift_classifications": [c.to_dict() for c in
                                       self.drift_classifications],
+            "rewalk_confirmations": [c.to_dict() for c in
+                                     self.rewalk_confirmations],
         }
 
 
@@ -456,7 +473,19 @@ class LiveTracker:
     known spot) directly. Only
     the beacons on the track's current floor are fed to the
     monitor, since a beacon heard through a slab would read as
-    drift.
+    drift. ``rewalk_of`` is the prior walk's classifications
+    this track re-walks (see ``confirm_battery_sag``): give it
+    the ``battery-sag`` verdicts under check and every live
+    position carries their confirmations as this track's
+    evidence accumulates, so a verdict and its re-walk travel
+    together in the track and its export instead of being
+    joined by hand afterwards. It needs a ``drift_monitor``
+    (the confirmations read this track's own classifications),
+    each beacon may appear once, and every prior verdict must
+    name a beacon in the layout. Resetting the tracker keeps
+    ``rewalk_of`` — it is configuration, like the plan — while
+    the monitor's evidence starts over, so a reset re-walk
+    reads inconclusive until its reports accumulate again.
     """
 
     def __init__(self, engine: PositioningEngine,
@@ -467,7 +496,8 @@ class LiveTracker:
                  plan: DeploymentPlan | None = None,
                  forecast_window_hours: float
                  = DEFAULT_FORECAST_WINDOW_HOURS,
-                 drift_monitor: DriftMonitor | None = None):
+                 drift_monitor: DriftMonitor | None = None,
+                 rewalk_of: tuple[DriftClassification, ...] = ()):
         if stale_after <= 0:
             raise ValueError("stale_after must be positive")
         if dark_after <= 0:
@@ -491,6 +521,22 @@ class LiveTracker:
         self._plan = plan
         self._forecast_window_hours = forecast_window_hours
         self._drift_monitor = drift_monitor
+        self._rewalk_of = tuple(rewalk_of)
+        if self._rewalk_of and drift_monitor is None:
+            raise ValueError(
+                "rewalk_of needs a drift_monitor: the "
+                "confirmations read this track's own "
+                "classifications")
+        seen_prior = set()
+        for prior in self._rewalk_of:
+            if prior.id in seen_prior:
+                raise ValueError(
+                    f"rewalk_of names beacon {prior.id!r} twice")
+            seen_prior.add(prior.id)
+            if prior.id not in engine.beacons:
+                raise ValueError(
+                    f"rewalk_of names unknown beacon "
+                    f"{prior.id!r}")
         # Timestamp of the first reading, when the plan is taken as
         # made — the forecast horizons count down from here.
         self._plan_t0: float | None = None
@@ -716,6 +762,28 @@ class LiveTracker:
             return ()
         return tuple(self._drift_monitor.classifications())
 
+    def rewalk_confirmations(
+            self,
+            classifications: tuple[DriftClassification, ...]
+            | None = None) -> tuple[RewalkConfirmation, ...]:
+        """What this track so far says about each prior verdict
+        in ``rewalk_of``, in the order they were given — one
+        ``RewalkConfirmation`` per prior, computed by
+        ``confirm_battery_sag`` against this track's current
+        classification of the same beacon. Empty when the
+        tracker is not a re-walk. ``classifications`` may pass
+        the step's already-computed classifications so ``feed``
+        does not classify twice."""
+        if not self._rewalk_of:
+            return ()
+        if classifications is None:
+            classifications = self.drift_classifications()
+        current = {c.id: c for c in classifications}
+        return tuple(
+            confirm_battery_sag(prior, current[prior.id])
+            for prior in self._rewalk_of
+            if prior.id in current)
+
     def feed(self, rssi: dict[str, float], t: float,
              battery: dict[str, float] | None = None) -> LivePosition | None:
         """Feed one reading and return the live position it gives.
@@ -811,6 +879,7 @@ class LiveTracker:
             uncertainty = None
         forecasts = self._forecasts_at(t)
         alarms = self._drift_alarms_at(position, heard_now, rssi)
+        classifications = self.drift_classifications()
         live = LivePosition(
             t=t, x=position.x, y=position.y, floor=position.floor,
             floor_confidence=position.floor_confidence,
@@ -822,7 +891,9 @@ class LiveTracker:
                 forecasts, self._forecast_window_hours),
             drift_alarms=alarms,
             drift_alerts=drift_alerts(alarms),
-            drift_classifications=self.drift_classifications())
+            drift_classifications=classifications,
+            rewalk_confirmations=self.rewalk_confirmations(
+                classifications))
         self._last = live
         return live
 

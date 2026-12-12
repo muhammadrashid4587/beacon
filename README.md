@@ -164,7 +164,12 @@ library, no dependencies, no BLE hardware needed.
   bias both live. Battery reports are stamped with the step
   they arrived at, and the stamp rides on every
   classification and through the track export, so a
-  prediction made from sparse reporting says so.
+  prediction made from sparse reporting says so, and a
+  re-walk whose reports span under 40 steps decides nothing
+  however its prediction reads. The confirmation rides on
+  the live track itself (`LiveTracker(..., rewalk_of=...)`)
+  and through its JSON/CSV export, so a verdict and its
+  re-walk travel in one file instead of being joined by hand.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -8083,3 +8088,80 @@ a threshold to move on this one. What is left of the
 v0.105.0 plumbing is the confirmation itself on the live
 track: a verdict and its re-walk still travel separately,
 joined by hand through `confirm_battery_sag`.
+
+## The confirmation on the live track, and a minimum report span
+
+The v0.106.0 notes ended with the last piece of v0.105.0
+plumbing: the confirmation itself on the live track, a verdict
+and its re-walk still travelling separately, joined by hand
+through `confirm_battery_sag`. This version joins them. A
+tracker given the prior verdicts —
+`LiveTracker(engine, drift_monitor=monitor,
+rewalk_of=(prior_classification,))` — carries one
+`RewalkConfirmation` per prior on every live position,
+recomputed per step from the classifications the track
+already carried, and the confirmation rides through the
+track export (JSON and CSV, the column appended after
+`device` so every earlier CSV header is a prefix of the new
+one; pre-v0.107.0 files, raw and smoothed, load it as empty).
+An ordinary track carries empty confirmations and is
+unaffected; `rewalk_of` without a monitor, naming a beacon
+twice, or naming an unknown beacon is rejected, and resetting
+the tracker keeps the prior verdicts (configuration, like the
+plan) while the evidence starts over.
+
+Reading the confirmation per step exposed why the span stamp
+had to be read, not just carried — the span-aware comparison
+v0.106.0 left as a measurement. The predicted loss compares
+the first and last five reports, so early in a re-walk the
+edge means sit close together and a genuine drain predicts
+almost nothing: measured behaviour (v0.107.0, the v0.105.0
+cells read per located step, seeds 1-30), every genuine
+drain at charge 0.36 over two loops read refuted at some
+early step before confirming (seed 1 on steps 10-17,
+predicting 0.06-0.42 dB), 17 of 30 still read refuted at a
+report span of 20 steps and 3 of 30 at span 25, and none at
+span 35 or beyond; the stopped-bias step re-walks never
+confirmed at any span. So `confirm_battery_sag` now requires
+the re-walk's reports to span at least 40 sequence steps
+(`REWALK_MIN_REPORT_SPAN`, one loop of the default walk,
+whose one-loop re-walk already decided nothing in v0.105.0)
+before the telemetry leg decides anything; under that span
+the outcome is inconclusive with the span named in the
+reason. The guard only turns decisive outcomes inconclusive,
+never the reverse, so zero new fakes by construction, and
+the final two-loop outcomes are unchanged (genuine 25
+confirmed / 5 inconclusive / 0 refuted, stopped-bias step 29
+refuted / 1 inconclusive, exactly the v0.105.0 tallies,
+since a two-loop span of 77-79 clears the minimum). A
+re-walk classification written before v0.106.0 carries no
+stamps and keeps the unguarded rule, there being no span to
+judge. Seed 1 of both cells is pinned on the track: the
+genuine walk never reads refuted and ends confirmed (78
+reports, steps 1-78, 2.98 dB predicted), identical to joining
+by hand after the walk, and the step walk first reads
+refuted only once its span clears the minimum.
+
+The limits are stated the same way. The outcome is
+recomputed, never latched, and it can still move late: all
+30 genuine walks read confirmed at some step but only 25
+still do at the end, as the cell empties, reports stop and
+the prediction shrinks back into the middle band — the
+export shows that honestly rather than freezing the best
+answer the walk ever gave. The span is sequence steps, not
+time, so the 40-step minimum assumes a sampling cadence
+comparable to the measured walks (120 s steps); a tracker
+feeding a scan a second would clear it in 40 seconds, long
+before any drain could predict anything, the same cadence
+assumption the edge-mean prediction itself already makes.
+And the confirmation is single-device plumbing for now: a
+`MultiDeviceTracker` does not take `rewalk_of`, since every
+device confirming the same prior verdict would duplicate the
+answer rather than add evidence — the second device is one
+tracker, given the first walk's verdict. What is left of the
+v0.106.0 span question is the sparse-reporting side: at
+stride 8 the span is long but the edge means sit inside the
+walk and confirmations are lost (16 of 30 past the gate);
+whether recency-weighted edges recover those without opening
+the band is still a measurement, not a threshold to move
+here.

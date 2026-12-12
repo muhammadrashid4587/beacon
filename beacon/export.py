@@ -11,7 +11,8 @@ too thin to locate) as JSON or CSV, one row per located position:
     timestamp, x, y, floor, confidence ellipse (semi-major,
     semi-minor, angle), beacons used, beacons excluded, coverage,
     battery, planner forecast flags and alerts, drift alarms and
-    alerts, and the device the track belongs to
+    alerts, the device the track belongs to, and any re-walk
+    confirmations the track carries
 
 The coverage on every row is the track's overall located share
 (located steps / all steps), so a dashboard can read it off any
@@ -46,6 +47,12 @@ beacon that disagrees with the consensus of the others — and the
 export carries them as recorded, without claiming a ground-truth
 attribution; the same holds for the classifications, which are a
 hint from the same consensus-referenced monitor, not a diagnosis.
+The re-walk confirmations are what the track so far said, at
+each step, about the prior ``battery-sag`` verdicts it was
+re-walking (see ``LiveTracker(..., rewalk_of=...)``) — outcome,
+reason and the re-walk numbers including its report span — so a
+verdict and its re-walk travel in one file; a track that is not
+a re-walk exports empty confirmations.
 
 Both formats round-trip: ``load_track_json`` / ``load_track_csv``
 read back exactly the rows ``track_rows`` produced, so an export
@@ -116,9 +123,13 @@ FORMAT_VERSION = 1
 # ``battery`` was added in v0.25.0; ``forecasts`` and
 # ``forecast_alerts`` in v0.32.0; ``drift_alarms`` and
 # ``drift_alerts`` in v0.35.0; ``drift_classifications`` in
-# v0.36.0; ``device`` in v0.43.0. Files written before that
-# (seventeen columns, no device) still load — see
-# ``load_track_csv`` — with the device defaulting to None, and
+# v0.36.0; ``device`` in v0.43.0; ``rewalk_confirmations`` in
+# v0.107.0, appended after ``device`` so every earlier header is
+# a prefix of this one. Files written before v0.107.0 (eighteen
+# columns, no confirmations) still load — see
+# ``load_track_csv`` — with the confirmations defaulting to
+# empty, files before v0.43.0 (seventeen columns, no device)
+# load with the device defaulting to None too, and
 # files before v0.36.0 (sixteen columns, no drift
 # classifications) still load the same way, with the
 # classifications defaulting to empty, and files before
@@ -143,6 +154,7 @@ CSV_FIELDS = (
     "drift_alerts",
     "drift_classifications",
     "device",
+    "rewalk_confirmations",
 )
 
 # The smoothed export's columns: the raw columns plus the
@@ -182,9 +194,11 @@ def track_rows(positions: list[LivePosition | None],
     — and the plain-language alert per alarming beacon, the drift
     classifications for that step — every beacon's verdict from
     that monitor with the numbers it rests on (an empty list when
-    the track was recorded without a monitor) — and the track's
-    overall coverage — the located share of the walk, the same on
-    every row.
+    the track was recorded without a monitor) — the re-walk
+    confirmations for that step — what the track so far said
+    about each prior verdict it re-walks (an empty list when it
+    is not a re-walk) — and the track's overall coverage — the
+    located share of the walk, the same on every row.
 
     ``device`` names the device the track belongs to — a patient
     tag, a nurse's badge — so rows from several devices can be
@@ -235,6 +249,8 @@ def track_rows(positions: list[LivePosition | None],
             "drift_classifications": [c.to_dict() for c in
                                       position.drift_classifications],
             "device": device,
+            "rewalk_confirmations": [
+                c.to_dict() for c in position.rewalk_confirmations],
         })
     return rows
 
@@ -735,6 +751,47 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
     ]
 
 
+def _rewalk_confirmations_from_dict(raw) -> list[dict]:
+    """The row's re-walk confirmations back from JSON form.
+
+    Missing (a file written before v0.107.0) means the track
+    carried no confirmations, so they default to empty rather
+    than failing a file that predates them. The report-span
+    fields are null when the re-walk classification predates
+    v0.106.0's sequence stamps.
+    """
+    if raw is None:
+        return []
+    return [
+        {
+            "id": str(c["id"]),
+            "outcome": str(c["outcome"]),
+            "reason": str(c["reason"]),
+            "first_verdict": str(c["first_verdict"]),
+            "rewalk_verdict": str(c["rewalk_verdict"]),
+            "rewalk_mean_residual_db": float(
+                c["rewalk_mean_residual_db"]),
+            "rewalk_battery_telemetry_loss_db": (
+                None if c.get("rewalk_battery_telemetry_loss_db")
+                is None
+                else float(c["rewalk_battery_telemetry_loss_db"])),
+            "rewalk_battery_report_count": (
+                None if c.get("rewalk_battery_report_count")
+                is None
+                else int(c["rewalk_battery_report_count"])),
+            "rewalk_battery_report_first_seq": (
+                None if c.get("rewalk_battery_report_first_seq")
+                is None
+                else int(c["rewalk_battery_report_first_seq"])),
+            "rewalk_battery_report_last_seq": (
+                None if c.get("rewalk_battery_report_last_seq")
+                is None
+                else int(c["rewalk_battery_report_last_seq"])),
+        }
+        for c in raw
+    ]
+
+
 def _smoothed_ellipse_from_dict(row: dict) -> dict:
     """The row's smoothed ellipse back from its JSON form.
 
@@ -817,6 +874,9 @@ def track_from_dict(data: dict) -> list[dict]:
                     row.get("drift_classifications")),
             "device": (None if row.get("device") is None
                        else str(row["device"])),
+            "rewalk_confirmations":
+                _rewalk_confirmations_from_dict(
+                    row.get("rewalk_confirmations")),
         }
         # The smoothed ellipse, only when the file carried it —
         # a raw export loads without the keys, exactly as
@@ -1001,6 +1061,8 @@ def _row_to_csv(row: dict, smoothed: bool = False) -> dict:
             row["drift_classifications"]),
         "device": ("" if row.get("device") is None
                    else str(row["device"])),
+        "rewalk_confirmations": json.dumps(
+            row.get("rewalk_confirmations") or []),
     }
     if smoothed:
         # The smoothed ellipse, written only for the smoothed
@@ -1068,6 +1130,16 @@ def _drift_classifications_from_csv(raw) -> list[dict]:
     return _drift_classifications_from_dict(json.loads(raw))
 
 
+def _rewalk_confirmations_from_csv(raw) -> list[dict]:
+    """Parse the CSV re-walk-confirmations column (a JSON list
+    of confirmation dicts) back to row form. Empty when the
+    column is empty — or when the file predates the column
+    entirely, so old exports still load."""
+    if not raw:
+        return []
+    return _rewalk_confirmations_from_dict(json.loads(raw))
+
+
 def _row_from_csv(raw: dict, has_smoothed_ellipse: bool = False
                   ) -> dict:
     """One CSV record back as a row dict, for reading.
@@ -1113,6 +1185,8 @@ def _row_from_csv(raw: dict, has_smoothed_ellipse: bool = False
         "drift_classifications": _drift_classifications_from_csv(
             raw.get("drift_classifications")),
         "device": raw.get("device") or None,
+        "rewalk_confirmations": _rewalk_confirmations_from_csv(
+            raw.get("rewalk_confirmations")),
     }
     if has_smoothed_ellipse:
         row["smoothed_ellipse_semi_major_m"] = (
@@ -1181,10 +1255,13 @@ def load_track_csv(path: str) -> list[dict]:
     """Read back the rows from a file written by
     ``export_track_csv``.
 
-    Files written before v0.43.0 have no device column — their
-    seventeen-column header is accepted too, and those rows load
-    with the device defaulting to None, so old exports keep
-    working; files written before v0.36.0 have no
+    Files written before v0.107.0 have no re-walk-confirmations
+    column — their eighteen-column header is accepted too, and
+    those rows load with empty confirmations, so old exports
+    keep working; files written before v0.43.0 have no device
+    column either — their seventeen-column header is accepted
+    too, and those rows load with the device defaulting to
+    None; files written before v0.36.0 have no
     drift-classifications column — their sixteen-column header
     is accepted too, and those rows load with empty drift
     classifications, so old exports keep working; files written
@@ -1194,10 +1271,12 @@ def load_track_csv(path: str) -> list[dict]:
     column either, and load with empty drift alarms, forecasts
     and battery the same way. A smoothed CSV (see
     ``SMOOTHED_CSV_FIELDS``) carries the three smoothed ellipse
-    columns after the device column, and loads with them; a
-    smoothed CSV written before v0.53.0 has the raw header and
-    loads with no smoothed ellipse, the same way a raw file
-    does.
+    columns after the re-walk-confirmations column, and loads
+    with them; a smoothed CSV written before v0.107.0 carries
+    them after the device column instead and loads with empty
+    confirmations, and one written before v0.53.0 has the raw
+    header and loads with no smoothed ellipse, the same way a
+    raw file does.
     """
     with open(path, encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -1206,30 +1285,47 @@ def load_track_csv(path: str) -> list[dict]:
             # ellipse, so it loads back with them.
             return [_row_from_csv(raw, has_smoothed_ellipse=True)
                     for raw in reader]
+        if reader.fieldnames == list(
+                CSV_FIELDS[:-1]
+                + SMOOTHED_CSV_FIELDS[len(CSV_FIELDS):]):
+            # A smoothed export written before v0.107.0: the
+            # smoothed ellipse columns follow the device column,
+            # with no re-walk-confirmations column between.
+            # DictReader fills the missing field with None, which
+            # ``_row_from_csv`` treats as no confirmations.
+            return [_row_from_csv(raw, has_smoothed_ellipse=True)
+                    for raw in reader]
         if reader.fieldnames == list(CSV_FIELDS):
             pass
         elif reader.fieldnames == list(CSV_FIELDS[:-1]):
-            # Pre-device export: no device column. DictReader
-            # fills the missing field with None, which
-            # ``_row_from_csv`` treats as an unnamed device.
+            # Pre-confirmations export: no rewalk_confirmations
+            # column. DictReader fills the missing field with
+            # None, which ``_row_from_csv`` treats as no
+            # confirmations.
             pass
         elif reader.fieldnames == list(CSV_FIELDS[:-2]):
+            # Pre-device export: no device column either.
+            # DictReader fills the missing fields with None,
+            # which ``_row_from_csv`` treats as an unnamed
+            # device with no confirmations.
+            pass
+        elif reader.fieldnames == list(CSV_FIELDS[:-3]):
             # Pre-classifications export: no drift_classifications
             # column. DictReader fills the missing field with
             # None, which ``_row_from_csv`` treats as no drift
             # classifications.
             pass
-        elif reader.fieldnames == list(CSV_FIELDS[:-4]):
+        elif reader.fieldnames == list(CSV_FIELDS[:-5]):
             # Pre-drift export: no drift_alarms or drift_alerts
             # column. DictReader fills the missing fields with
             # None, which ``_row_from_csv`` treats as no drift
             # state.
             pass
-        elif reader.fieldnames == list(CSV_FIELDS[:-6]):
+        elif reader.fieldnames == list(CSV_FIELDS[:-7]):
             # Pre-forecast export: no forecasts or forecast_alerts
             # column either.
             pass
-        elif reader.fieldnames == list(CSV_FIELDS[:-7]):
+        elif reader.fieldnames == list(CSV_FIELDS[:-8]):
             # Pre-battery export: no battery column either.
             pass
         else:
