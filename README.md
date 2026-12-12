@@ -175,6 +175,11 @@ library, no dependencies, no BLE hardware needed.
   recovers an early drain's at any reporting density but
   confirms a still-drifting reporting lie at the dense
   rate, and neither helps once the beacon has gone dark.
+  Geometry is measured too (v0.110.0): refutation survives
+  an offset or jittered re-walk path, a noisier device and
+  a beacon moved between walks, while confirmation swings
+  with all three — walk the same loop, and trust a
+  refutation under any of it.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -8335,3 +8340,93 @@ denser, walk two loops, and spend a third loop only on an
 inconclusive verdict from a beacon still alive enough to
 be heard — knowing the same loop that confirms the early
 drain confirms a still-drifting lie at the dense rate.
+
+## The moved/noisy re-walk: refutation is geometry-proof, confirmation is not
+
+The v0.109.0 coverage measurement walked the canonical loop
+every time. A real second device walks approximately that
+loop, with its own radio noise, and the beacon may not be
+where it was. This version measured those variants at the
+confirmation level — two-loop dense re-walks, seeds 1-30,
+over the genuine drain at charge 0.60, the 3 dB step with
+the reporting bias stopped at 0.20, and the 3 dB step with
+the bias still drifting -0.45 from 0.85 — varying the
+re-walk only. No classifier code moved; what ships is the
+measured behaviour, pinned by tests.
+
+Measured behaviour (v0.110.0; confirmed / refuted of 30,
+the rest inconclusive; baseline is the v0.109.0 canonical
+loop):
+
+| re-walk | genuine 0.60 conf. | stopped bias ref. | drifting bias conf. |
+|---|---|---|---|
+| canonical loop | 14 | 29 | 12 |
+| loop shifted 1.5 m east, 1 m south (away from D) | 23 | 29 | 19 |
+| loop shifted 1.5 m west, 1 m north (toward D) | 3 | 30 | 4 |
+| per-step path jitter, sigma 0.75 m | 16 | 30 | 10 |
+| noisier device, 4 dB RSSI noise | 1 | 30 | 1 |
+| D moved (0, 12) to (5, 7), toward the ward | 0 | 30 | 0 |
+| D moved (0, 12) to (-3, 15), away from the ward | 28 | 29 | 30 |
+
+The asymmetry is the finding. Refutation survives every
+variant, 29-30 of 30, because it rests on the reports: a
+stopped bias predicts near zero whatever the geometry, and
+even under a beacon moved away — mean residual about
+-5 dB, seed 1 -5.31 dB against 0.16 dB predicted — the
+step is still refuted. Confirmation rests on RSSI
+corroboration, and the mean-residual leg is
+geometry-sensitive: the same -3 dB step reads a median
+mean residual of -1.72 dB on the away-shifted loop and
++0.69 dB on the toward-shifted one, so the away shift
+carries the mean past the -1.5 dB gate on 17 of 30 walks
+and the toward shift on none. The telemetry prediction is
+identical across the path variants (seed 1: 2.16 dB
+genuine, 2.04 dB drifting bias, either shift); every swing
+in the table is the corroboration leg. And it swings both
+cells together — the shift that takes the genuine drain
+from 14 to 23 confirmed takes the fake from 12 to 19, the
+same amplification that priced out recency weighting
+(v0.108.0) and the third loop's price (v0.109.0), arrived
+at through where the device walked.
+
+Two variants are benign in opposite ways. Path jitter is
+harmless: a loop repeated imperfectly, second loop
+jittered independently of the first, leaves the tallies
+near baseline (16 genuine, 10 fake, 30 refuted) — it is a
+systematic offset that moves the answer, not an
+unrepeatable walk. A noisier second device confirms
+almost nothing either way (1 genuine, 1 fake at 4 dB): it
+wastes the walk rather than faking it, and refutation
+still lands every time, so the failure mode is an honest
+inconclusive, not a wrong answer.
+
+A beacon moved between walks is the dangerous variant,
+and direction decides. Moved toward the ward centre, it
+masks a continuing drain completely at this charge: 0 of
+30 genuine confirm (seed 1 mean +2.06 dB against 2.16 dB
+predicted), and 0 fakes. Moved away, it corroborates any
+telemetry story told about it: 28 of 30 genuine and all
+30 drifting-bias fakes confirm, the fake through the mean
+leg on walks whose own verdict is `moved` (seed 1: mean
+-5.31 dB). Dropping the mean leg and requiring the
+re-walk's own `battery-sag` verdict would cut that fake
+cell to no more than 4 of 30 and the away-shifted fake
+likewise, but at
+the canonical price the mean leg was added for: the
+charge-0.36 drain's confirmations fall from 25 to the 15
+its own verdict carries (v0.105.0), and the canonical
+early drain from 14 to 11. That is a trade, not a fix,
+and no threshold on the mean separates the cells — the
+moved-away fake's mean is deeper than the genuine
+drain's on any loop. So the rule stands and the guidance
+is procedural: re-walk the same loop the first verdict
+was read on, with a device of comparable noise, and treat
+a confirmation from a ward whose beacon may have moved
+as no confirmation at all — while a refutation can be
+trusted under any of it. What could separate a moved
+beacon from a draining one on the re-walk is the spread
+and position-dependence the `moved` verdict already
+reads; gating the mean leg on that verdict is a
+measurement for a later version, not a threshold to move
+here, since most moved-away fakes do not read `moved`
+(7 of 30) and the gate would leave the rest standing.

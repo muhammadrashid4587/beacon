@@ -656,6 +656,18 @@ REWALK_MIN_REPORT_SPAN = 40
 # two-loop one). Guidance: stride 4 or denser, two loops,
 # a third only on an inconclusive verdict from a beacon
 # still being heard. See the README v0.109.0 notes.
+# Geometry, measured v0.110.0 (seeds 1-30, two-loop dense
+# re-walks): refutation survives every variant (29-30 of
+# 30) because it rests on the reports, while confirmation
+# swings with the corroboration leg's geometry — loop
+# shifted away from D: genuine 14 to 23 confirmed, fake 12
+# to 19; toward D: 3 and 4; path jitter harmless (16/10);
+# 4 dB device noise confirms 1/1; D moved toward the ward
+# confirms 0/0, moved away 28/30. Dropping the mean leg
+# would cut the fakes but costs the canonical charge-0.36
+# cell 25 to 15, so the rule stands; guidance is
+# procedural (same loop, comparable device). See the
+# README v0.110.0 notes.
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
