@@ -29,6 +29,7 @@ placement advisor. A floor that validates ``ok`` still needs a
 walked survey and calibration before the numbers are trusted.
 """
 
+import math
 from dataclasses import dataclass
 
 from .beacon import Beacon
@@ -73,9 +74,13 @@ class LayoutValidation:
     every floor is ``ok``; ``warnings()`` collects every floor's
     warnings, and ``by_floor(floor)`` returns one floor's
     verdict (or ``None`` when the building has no such floor).
+    ``sigma_rssi_db`` is the assumed RSSI noise the scores were
+    quoted at, carried so a verdict keeps its assumption — the
+    same layout validates ``ok`` at 2 dB and ``thin`` at 4 dB.
     """
 
     verdicts: tuple[FloorLayoutVerdict, ...]
+    sigma_rssi_db: float = 2.0
 
     @property
     def ok(self) -> bool:
@@ -114,8 +119,14 @@ def validate_floor_layouts(
     whose worst 95% ellipse semi-major axis exceeds
     ``max_worst_semi_major`` is ``thin``; the rest are ``ok``.
     Raises ValueError for no beacons, non-positive dimensions,
-    or a non-positive limit.
+    a non-positive limit, or a ``sigma_rssi_db`` that is not
+    positive and finite — checked up front, before any floor is
+    scored, so a bad noise is a caller error and never a
+    ``cannot_triangulate`` verdict blaming the geometry.
     """
+    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite")
     if not beacons:
         raise ValueError("validating a layout needs at least one beacon")
     if width <= 0 or height <= 0:
@@ -173,4 +184,5 @@ def validate_floor_layouts(
             floor=floor, n_beacons=n,
             status="thin" if warnings else "ok", score=score,
             warnings=tuple(warnings)))
-    return LayoutValidation(verdicts=tuple(verdicts))
+    return LayoutValidation(verdicts=tuple(verdicts),
+                            sigma_rssi_db=sigma_rssi_db)

@@ -2161,8 +2161,32 @@ coinciding with the grid. The CLI validates the default layout:
 
 ```sh
 python3 -m beacon.cli --validate-layout
+# layout validation: noise 2 dB
 # floor 0: ok (4 beacons, mean 95% error 6.30 m, worst 8.32 m)
+python3 -m beacon.cli --validate-layout --noise 4
+# layout validation: noise 4 dB
+# floor 0: thin (4 beacons, mean 95% error 12.59 m, worst 16.65 m)
+#   warning: floor 0's worst 95% error is 16.65 m at (0.5, 2.5) m,
+#   above the 10.0 m limit — add a beacon or move one toward that corner
+# (exits 1)
 ```
+
+The noise knob reached this path in v0.122.0 (`--noise`,
+default 2.0 dB) — the same gap v0.121.0 closed for
+`--placement`. Before that `--validate-layout` silently
+ignored it: every noise, `inf` and `nan` included, printed
+the 2 dB verdict and exited 0. The ellipse scales linearly
+with the noise, so the verdict itself flips — the default
+four corners read mean 3.15 m / worst 4.16 m and `ok` at
+1 dB, 6.30 / 8.32 and `ok` at 2 dB, still `ok` at 2.4 dB
+(7.56 / 9.99), then `thin` at 2.5 dB (7.87 / 10.41, over
+the 10 m limit) and 12.59 / 16.65 at 4 dB. The header
+prints the noise and `LayoutValidation.sigma_rssi_db`
+carries it, so a quoted verdict keeps its assumption. A
+noise that is not positive and finite is rejected (exit 2)
+instead of misreported as `cannot_triangulate` blaming
+collinear beacons, which is what the library did with a bad
+sigma before this version.
 
 The check carries the same honest limits as the placement
 advisor: it assumes the log-distance path-loss model with the
@@ -2554,6 +2578,12 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   corner (worst 11.16 m), three coincident beacons validate
   `cannot_triangulate`, and three beacons on one line validate
   `thin` with the test points on the line reported as undefined.
+  The CLI's `--noise` reached this path in v0.122.0 (default
+  2.0 dB, previously silently ignored, `inf`/`nan` included):
+  the default corners are `ok` at 2.4 dB (worst 9.99 m) and
+  `thin` at 2.5 dB (worst 10.41 m), a bad noise exits 2
+  instead of reading as `cannot_triangulate`, and
+  `LayoutValidation.sigma_rssi_db` carries the assumption.
 - Battery degradation (a beacon's RSSI as its battery drains) —
   done: `BatteryModel` drains a beacon's charge linearly
   (`drain_rate_per_hour`), weakens its RSSI with the square of

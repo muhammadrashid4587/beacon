@@ -28,6 +28,7 @@ Usage:
         [--room-width 20] [--room-height 12] [--noise 2.0]
     python -m beacon.cli --fingerprint [--fingerprint-k 3]
         [--noise 2.0] [--seed 7] [--steps 10]
+    python -m beacon.cli --validate-layout [--noise 2.0]
 """
 
 import argparse
@@ -491,6 +492,48 @@ def run_fingerprint(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_validate_layout(args: argparse.Namespace) -> int:
+    """Validate the default layout floor by floor.
+
+    ``--noise`` is the assumed RSSI noise (default 2.0 dB, the
+    library default): before v0.122.0 this path silently ignored
+    it — the same gap v0.121.0 closed for ``--placement`` — so
+    every noise, ``inf`` and ``nan`` included, printed the 2 dB
+    verdict and exited 0. The ellipse scales linearly with the
+    noise, so the verdict itself flips: the default four corners
+    read mean 3.15 m / worst 4.16 m and ``ok`` at 1 dB, 6.30 /
+    8.32 and ``ok`` at 2 dB, still ``ok`` at 2.4 dB (7.56 /
+    9.99), then ``thin`` at 2.5 dB (7.87 / 10.41, over the 10 m
+    limit) and 12.59 / 16.65 at 4 dB, exiting 1. The header
+    prints the noise so a quoted verdict carries its assumption.
+    A noise that is not positive and finite is an error (exit
+    2), not a verdict: the library used to misreport it as
+    ``cannot_triangulate``, blaming collinear beacons.
+    """
+    try:
+        validation = validate_floor_layouts(
+            default_beacons(), WARD_WIDTH_M, WARD_HEIGHT_M,
+            sigma_rssi_db=args.noise)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"layout validation: noise "
+          f"{validation.sigma_rssi_db:g} dB")
+    for verdict in validation.verdicts:
+        if verdict.score is None:
+            print(f"floor {verdict.floor}: "
+                  f"{verdict.status} "
+                  f"({verdict.n_beacons} beacons)")
+        else:
+            print(f"floor {verdict.floor}: {verdict.status} "
+                  f"({verdict.n_beacons} beacons, mean 95% error "
+                  f"{verdict.score.mean_semi_major:.2f} m, worst "
+                  f"{verdict.score.worst_semi_major:.2f} m)")
+        for warning in verdict.warnings:
+            print(f"  warning: {warning}")
+    return 0 if validation.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Simulate a BLE indoor-positioning walk.")
@@ -566,8 +609,11 @@ def main(argv=None) -> int:
                         help="validate the default beacon layout "
                         "floor by floor (can every floor "
                         "triangulate?) instead of simulating a walk; "
-                        "exits non-zero when a floor is thin or "
-                        "cannot triangulate")
+                        "--noise sets the assumed RSSI noise the "
+                        "verdict is quoted at (default: 2.0 dB; "
+                        "the default layout is ok at 2 dB and thin "
+                        "at 2.5 dB); exits 1 when a floor is thin "
+                        "or cannot triangulate, 2 on a bad --noise")
     parser.add_argument("--drift-classify", action="store_true",
                         help="walk the loop twice and classify each "
                         "beacon's drift instead of simulating a "
@@ -777,21 +823,7 @@ def main(argv=None) -> int:
                      "--drift-sweep")
 
     if args.validate_layout:
-        validation = validate_floor_layouts(
-            default_beacons(), WARD_WIDTH_M, WARD_HEIGHT_M)
-        for verdict in validation.verdicts:
-            if verdict.score is None:
-                print(f"floor {verdict.floor}: "
-                      f"{verdict.status} "
-                      f"({verdict.n_beacons} beacons)")
-            else:
-                print(f"floor {verdict.floor}: {verdict.status} "
-                      f"({verdict.n_beacons} beacons, mean 95% error "
-                      f"{verdict.score.mean_semi_major:.2f} m, worst "
-                      f"{verdict.score.worst_semi_major:.2f} m)")
-            for warning in verdict.warnings:
-                print(f"  warning: {warning}")
-        return 0 if validation.ok else 1
+        return run_validate_layout(args)
 
     if args.map_overlay is not None:
         if args.map_planner and args.map_replay:
