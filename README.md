@@ -1646,7 +1646,25 @@ python3 -m beacon.cli --placement
 python3 -m beacon.cli --placement --objective worst --refine
 python3 -m beacon.cli --placement --placement-beacons 6
 python3 -m beacon.cli --placement --room-width 10 --room-height 8
+python3 -m beacon.cli --placement --noise 4
 ```
+
+The noise knob joined them in v0.121.0: `--noise` sets the
+assumed RSSI noise the scores are quoted at (default 2.0 dB).
+Before that the placement path silently ignored it, so
+`--noise 4` printed the 2 dB scores. The ellipse scales
+linearly with the noise and the advised spots do not move,
+since every candidate layout scales together — measured on
+the default ward, four beacons, mean greedy: 2.15 m mean /
+5.58 m worst at 1 dB, 4.30 / 11.16 at 2 dB, 8.60 / 22.33 at
+4 dB, same four spots throughout (worst + refine likewise:
+2.44 / 4.41 at 1 dB, 9.76 / 17.63 at 4 dB). So the knob
+changes what a layout promises, not where the beacons go;
+the header prints the noise (`noise 4 dB`) and
+`PlacementAdvice.sigma_rssi_db` carries it, so a quoted score
+keeps its assumption. A noise that is not positive and finite
+is rejected — at zero the ellipse is undefined everywhere,
+which used to be misreported as a degenerate layout.
 
 It prints each advised spot plus both score measures — mean
 and worst 95% semi-major axis, with the worst point's
@@ -2378,7 +2396,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   ward's 20 m / 12 m; four beacons advise to 2.29 m mean /
   4.80 m worst in a 10 x 8 m room against 6.74 m / 37.06 m
   in a 30 x 20 m hall, and non-finite dimensions are
-  rejected instead of gridded forever).
+  rejected instead of gridded forever). The noise knob
+  followed in v0.121.0 (`--noise`, default 2.0 dB, previously
+  silently ignored on the placement path): scores scale
+  linearly with it (2.15 m mean / 5.58 m worst at 1 dB,
+  8.60 / 22.33 at 4 dB on the default ward) and the advised
+  spots do not move, and a non-positive or non-finite noise
+  is rejected instead of misreported as a degenerate
+  layout.
 - Live tracking mode (stream RSSI readings, emit a live position
   per reading) — done: `LiveTracker` wraps the engine, merges
   partial scans across beacons, ages out readings older than

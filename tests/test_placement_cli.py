@@ -9,6 +9,16 @@ its 15.41 m worst point. Measured on the default ward, four
 beacons: mean greedy 4.30 m mean / 11.16 m worst, worst greedy
 4.40 / 10.68, worst + refine 4.88 / 8.82.
 
+The noise knob reached the CLI in v0.121.0 (``--noise``,
+default 2.0 dB): before that the placement path silently
+ignored it, so ``--noise 4`` printed the 2 dB scores. The
+ellipse scales linearly with the noise and the advised spots
+do not move — mean greedy on the default ward: 2.15 m mean /
+5.58 m worst at 1 dB, 4.30 / 11.16 at 2 dB, 8.60 / 22.33 at
+4 dB, same four spots; worst + refine likewise 2.44 / 4.41
+at 1 dB and 9.76 / 17.63 at 4 dB. A non-positive or
+non-finite noise is an error, not a degenerate layout.
+
 Room dimensions reached the CLI in v0.119.0
 (``--room-width``/``--room-height``, each defaulting
 independently to the ward's 20 m / 12 m): four beacons advise
@@ -22,7 +32,7 @@ import contextlib
 import io
 import unittest
 
-from beacon import advise_placement
+from beacon import Beacon, advise_placement, score_layout
 from beacon.cli import main
 
 
@@ -110,6 +120,60 @@ class TestPlacementCli(unittest.TestCase):
             with self.subTest(width=width, height=height):
                 with self.assertRaises(ValueError):
                     advise_placement(width, height, 4)
+
+    def test_noise_scales_scores_not_spots(self):
+        # --noise was silently ignored before v0.121.0: --noise 4
+        # printed the 2 dB scores. Scores scale linearly, spots
+        # are identical at every noise.
+        seen = {}
+        for noise, mean, worst in (("1", "2.15", "5.58"),
+                                   ("2", "4.30", "11.16"),
+                                   ("4", "8.60", "22.33")):
+            code, out, _ = _run(["--placement", "--noise", noise])
+            self.assertEqual(code, 0)
+            self.assertIn(f"noise {noise} dB", out)
+            self.assertIn(f"mean 95% semi-major: {mean} m", out)
+            self.assertIn(f"worst 95% semi-major: {worst} m", out)
+            seen[noise] = [line for line in out.splitlines()
+                           if line.strip().startswith("P")]
+        self.assertEqual(seen["1"], seen["2"])
+        self.assertEqual(seen["2"], seen["4"])
+
+    def test_noise_with_worst_refine(self):
+        code, out, _ = _run(["--placement", "--objective", "worst",
+                             "--refine", "--noise", "4"])
+        self.assertEqual(code, 0)
+        self.assertIn("noise 4 dB", out)
+        self.assertIn("mean 95% semi-major: 9.76 m", out)
+        self.assertIn("worst 95% semi-major: 17.63 m", out)
+
+    def test_bad_noise_is_an_error_not_a_layout(self):
+        for noise in ("0", "-1", "inf", "nan"):
+            with self.subTest(noise=noise):
+                code, out, err = _run(["--placement",
+                                       "--noise", noise])
+                self.assertEqual(code, 2)
+                self.assertIn("sigma_rssi_db must be positive "
+                              "and finite", err)
+                self.assertNotIn("semi-major", out)
+
+    def test_library_rejects_bad_sigma_and_records_it(self):
+        corners = [Beacon("A", 0, 0), Beacon("B", 20, 0),
+                   Beacon("C", 20, 12), Beacon("D", 0, 12)]
+        for sigma in (0.0, -1.0, float("inf"), float("nan")):
+            with self.subTest(sigma=sigma):
+                with self.assertRaisesRegex(
+                        ValueError, "positive and finite"):
+                    advise_placement(20.0, 12.0, 4,
+                                     sigma_rssi_db=sigma)
+                with self.assertRaisesRegex(
+                        ValueError, "positive and finite"):
+                    score_layout(corners, 20.0, 12.0,
+                                 sigma_rssi_db=sigma)
+        advice = advise_placement(20.0, 12.0, 4, sigma_rssi_db=3.0)
+        self.assertEqual(advice.sigma_rssi_db, 3.0)
+        self.assertAlmostEqual(advice.score.mean_semi_major,
+                               6.45, places=2)
 
     def test_knobs_without_placement_are_rejected(self):
         for argv in (["--objective", "worst"], ["--refine"],

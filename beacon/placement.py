@@ -76,7 +76,9 @@ class PlacementAdvice:
     (``"mean"`` or ``"worst"``) and ``refined`` says whether the
     single-beacon relocation pass ran after the greedy pass, so a
     consumer can tell a mean-optimal layout from a worst-case one
-    without re-deriving it from the score.
+    without re-deriving it from the score. ``sigma_rssi_db`` is
+    the RSSI noise the score assumes: the ellipse scales linearly
+    with it, so a score quoted without its noise is meaningless.
     """
 
     beacons: list[Beacon]
@@ -85,6 +87,13 @@ class PlacementAdvice:
     height: float
     objective: str = "mean"
     refined: bool = False
+    sigma_rssi_db: float = 2.0
+
+
+def _check_sigma(sigma_rssi_db: float) -> None:
+    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite")
 
 
 def placement_uncertainty(beacons: list[Beacon], x: float, y: float,
@@ -98,9 +107,10 @@ def placement_uncertainty(beacons: list[Beacon], x: float, y: float,
     RSSI noise ``sigma_rssi_db`` in dB (default 2.0, matching the
     simulator's default noise). Each beacon contributes with its
     own path-loss exponent. Raises ValueError for fewer than
-    three beacons or a degenerate geometry, as
-    :func:`beacon.uncertainty.estimate_uncertainty` does.
+    three beacons, a degenerate geometry, or a non-positive or
+    non-finite ``sigma_rssi_db``.
     """
+    _check_sigma(sigma_rssi_db)
     positions = [b.position for b in beacons]
     distances = [math.hypot(x - b.x, y - b.y) for b in beacons]
     exponents = [b.path_loss_exponent for b in beacons]
@@ -120,8 +130,13 @@ def score_layout(beacons: list[Beacon], width: float, height: float,
     :func:`placement_uncertainty`. Points where the ellipse is
     undefined are counted in ``degenerate_points`` and left out
     of the mean and worst figures. Raises ValueError for fewer
-    than three beacons or non-positive or non-finite dimensions.
+    than three beacons, non-positive or non-finite dimensions,
+    or a non-positive or non-finite ``sigma_rssi_db`` — checked
+    up front, so a bad noise is not misreported as a degenerate
+    layout (every test point's ellipse is undefined at zero
+    noise).
     """
+    _check_sigma(sigma_rssi_db)
     if len(beacons) < 3:
         raise ValueError("scoring a layout needs at least 3 beacons")
     if (not math.isfinite(width) or not math.isfinite(height)
@@ -212,8 +227,10 @@ def advise_placement(width: float, height: float, n_beacons: int,
     placements are by spread, not by the ellipse. Raises
     ValueError for fewer than three beacons, non-positive or
     non-finite dimensions, non-positive spacings, an unknown objective, or more beacons
-    than candidate spots.
+    than candidate spots, or a non-positive or non-finite
+    ``sigma_rssi_db``.
     """
+    _check_sigma(sigma_rssi_db)
     if n_beacons < 3:
         raise ValueError("placement needs at least 3 beacons")
     if (not math.isfinite(width) or not math.isfinite(height)
@@ -292,4 +309,5 @@ def advise_placement(width: float, height: float, n_beacons: int,
     score = _score(placed)
     return PlacementAdvice(beacons=beacons, score=score,
                            width=width, height=height,
-                           objective=objective, refined=refine)
+                           objective=objective, refined=refine,
+                           sigma_rssi_db=sigma_rssi_db)

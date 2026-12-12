@@ -25,7 +25,7 @@ Usage:
         [--swap-lead-hours 2]
     python -m beacon.cli --placement [--placement-beacons 4]
         [--objective mean|worst] [--refine]
-        [--room-width 20] [--room-height 12]
+        [--room-width 20] [--room-height 12] [--noise 2.0]
     python -m beacon.cli --fingerprint [--fingerprint-k 3]
         [--noise 2.0] [--seed 7] [--steps 10]
 """
@@ -388,7 +388,20 @@ def run_placement(args: argparse.Namespace) -> int:
     mean / 4.80 m worst in a 10 x 8 m room but 6.74 m / 37.06 m
     in a 30 x 20 m hall, where four beacons simply do not cover
     the corners — the printed worst point says so instead of
-    the mean hiding it.
+    the mean hiding it. ``--noise`` is the assumed RSSI noise
+    (default 2.0 dB, the library default): before v0.121.0 the
+    placement path silently ignored it, so ``--noise 4`` printed
+    the 2 dB scores. The ellipse scales linearly with the noise
+    and the advised spots do not move — measured on the default
+    ward, four beacons, mean greedy: 2.15 m mean / 5.58 m worst
+    at 1 dB, 4.30 / 11.16 at 2 dB, 8.60 / 22.33 at 4 dB, same
+    four spots throughout (worst + refine likewise: 2.44 / 4.41
+    at 1 dB, 9.76 / 17.63 at 4 dB). So the knob changes what a
+    layout promises, not where the beacons go, and the header
+    prints the noise so a quoted score carries its assumption.
+    A noise that is not positive and finite is rejected: at
+    zero the ellipse is undefined everywhere, which the library
+    used to misreport as a degenerate layout.
     """
     width = WARD_WIDTH_M if args.room_width is None else args.room_width
     height = (WARD_HEIGHT_M if args.room_height is None
@@ -396,6 +409,7 @@ def run_placement(args: argparse.Namespace) -> int:
     try:
         advice = advise_placement(
             width, height, args.placement_beacons,
+            sigma_rssi_db=args.noise,
             objective=args.objective or "mean",
             refine=args.refine)
     except ValueError as exc:
@@ -404,7 +418,8 @@ def run_placement(args: argparse.Namespace) -> int:
     print(f"placement: {len(advice.beacons)} beacons, "
           f"{advice.width:g} x {advice.height:g} m room, "
           f"objective={advice.objective}, "
-          f"refined={'yes' if advice.refined else 'no'}")
+          f"refined={'yes' if advice.refined else 'no'}, "
+          f"noise {advice.sigma_rssi_db:g} dB")
     print(f"{'beacon':>6} {'x m':>6} {'y m':>6}")
     for beacon in advice.beacons:
         print(f"{beacon.id:>6} {beacon.x:6.1f} {beacon.y:6.1f}")
@@ -654,7 +669,11 @@ def main(argv=None) -> int:
                         "simulating "
                         "a walk — greedy by --objective, with "
                         "single-beacon relocation refinement "
-                        "under --refine")
+                        "under --refine; --noise sets the "
+                        "assumed RSSI noise the scores are "
+                        "quoted at (default: 2.0 dB; scores "
+                        "scale linearly with it, the advised "
+                        "spots do not move)")
     parser.add_argument("--placement-beacons", type=int, default=4,
                         metavar="N",
                         help="with --placement, how many beacons "
