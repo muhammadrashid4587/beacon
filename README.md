@@ -170,6 +170,11 @@ library, no dependencies, no BLE hardware needed.
   the live track itself (`LiveTracker(..., rewalk_of=...)`)
   and through its JSON/CSV export, so a verdict and its
   re-walk travel in one file instead of being joined by hand.
+  Coverage is measured (v0.109.0): reporting every fourth
+  step preserves a late drain's confirmations, a third loop
+  recovers an early drain's at any reporting density but
+  confirms a still-drifting reporting lie at the dense
+  rate, and neither helps once the beacon has gone dark.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -8241,3 +8246,92 @@ of the same reports; it is evidence the reports do not
 contain, the same conclusion the band reached in v0.104.0
 and the re-walk answered in v0.105.0 — walk it again, or
 report more often.
+
+## Re-walk coverage: report more often, or walk longer — measured
+
+The v0.108.0 notes ended with the only remedies left for
+the confirmations sparse reporting loses: walk it again, or
+report more often. This version measured both remedies at
+the confirmation level — the full `confirm_battery_sag`
+outcome, not just the telemetry leg v0.106.0 and v0.108.0
+read — over the v0.105.0 re-walk cells, seeds 1-30, varying
+report stride and re-walk length. No classifier code moved;
+what ships is the measured coverage, pinned by tests, so
+the choice between a denser reporter and a longer walk
+rests on walks rather than assertion.
+
+Measured behaviour (v0.109.0; confirmed / refuted of 30,
+the rest inconclusive):
+
+| re-walk | 2 loops, stride 1 | 2 | 4 | 8 | 3 loops, stride 1 | 8 |
+|---|---|---|---|---|---|---|
+| genuine drain, charge 0.36 | 25 conf. | 25 | 25 | 14 | 25 conf. | 14 |
+| genuine drain, charge 0.60 | 14 conf. | 14 | 11 | 0 | 28 conf. | 28 |
+| 3 dB step, bias stopped at 0.20 | 29 ref. | 29 | 29 | 29 | 30 ref. | 30 |
+| 3 dB step, bias drifting -0.65 from 0.20 | 0 conf. | 0 | 0 | 0 | 0 conf. | 0 |
+| 3 dB step, bias drifting -0.45 from 0.85 | 12 conf. | — | — | 0 | 9 conf. | 9 |
+
+Denser reporting is the cheaper remedy where it works.
+Stride 4 — a report every fourth step, every eight minutes
+at the measured cadence — already preserves the late
+drain's confirmations whole (25 of 30, the dense tally;
+only stride 8 loses them, down to 14), and refutation
+never needed density at all (29 of 30 at every stride).
+But density cannot recover the early drain: at charge 0.60
+the two-loop reports predict past the gate on every seed
+dense (mean 2.00 dB) yet only 14 of 30 confirm, because
+the limiting leg there is RSSI corroboration, not
+telemetry, and reporting more often adds nothing to it
+(14, 14, 11, 0 across the strides — seed 1 confirms at
+stride 4 predicting 1.74 dB and sits inconclusive at
+stride 8 predicting 1.08, but the cell as a whole is
+corroboration-bound).
+
+The longer walk recovers exactly that cell. A third loop
+takes the charge-0.60 drain to 28 of 30 confirmed at
+strides 1, 2 and 8 alike — the sparse cell goes from 0 of
+30 to 28, seed 2 from inconclusive predicting 1.01 dB to
+confirmed predicting 2.46 — because the extra loop grows
+both legs: the reported decline accumulates (stride-8 mean
+prediction 1.04 to 2.41 dB) and the re-walk itself reads
+`battery-sag` on 26 of 30 seeds against 11 at two loops.
+It also finishes the stopped-bias refutation (30 of 30;
+the one two-loop inconclusive does not survive), and the
+canonical saturating bias still never confirms at any
+coverage measured: its reports stop inside the first loop,
+dense three-loop walks still predict only 0.82-1.35 dB,
+and at stride 4 only five reports survive, too few to
+compare at all.
+
+The limits are the same shape as every version of this
+evidence. The third loop is not free: a sparse lying
+reporter whose bias keeps drifting -0.45 from 0.85
+confirms on 9 of 30 three-loop walks at stride 8 against
+0 of 30 at two loops — the longer walk grows the lie's
+evidence exactly as it grows the drain's (seed 1's
+prediction crosses the gate, 1.00 to 2.57 dB, and only the
+uncorroborating RSSI keeps it inconclusive). That is the
+amplification that priced out recency weighting, arrived
+at through time instead of weights; the one comfort is
+that it does not exceed the dense baseline, since dense
+reporting confirms that lie already at two loops (12 of
+30) — the long sparse walk catches up to the dense one
+rather than passing it. And where the beacon is already
+dying, the longer walk adds literally nothing: at charge
+0.36 the cell crosses its cutoff inside the second loop,
+the beacon goes dark, and the three-loop classification
+is the two-loop one on every seed and stride (seed 1 at
+stride 8: 10 reports, span 1-73, confirmed, identical
+either way), so for a dying beacon the remedy is denser
+reporting on the walk already taken. Even the recovery
+is not monotone per walk: seed 1 of the charge-0.60 cell
+confirms dense at two loops and sits inconclusive at
+three, predicting 3.39 dB against a mean residual of
++0.30 dB — the outcome is recomputed, never latched
+(v0.107.0), and a longer walk can move it backwards on a
+given seed while raising the cell from 14 to 28. The
+guidance the measurement supports: report at stride 4 or
+denser, walk two loops, and spend a third loop only on an
+inconclusive verdict from a beacon still alive enough to
+be heard — knowing the same loop that confirms the early
+drain confirms a still-drifting lie at the dense rate.

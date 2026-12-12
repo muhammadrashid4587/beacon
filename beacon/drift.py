@@ -641,6 +641,21 @@ REWALK_REFUTED_TELEMETRY_MAX_DB = 0.5
 # walks, the same assumption the edge-mean prediction itself
 # already makes.
 REWALK_MIN_REPORT_SPAN = 40
+# Coverage, measured v0.109.0 (seeds 1-30, full confirmation
+# outcome): stride-4 reporting preserves a late drain's
+# two-loop confirmations (25 of 30, the dense tally; 14 at
+# stride 8) but not an early drain's (charge 0.60: 14 dense,
+# 0 at stride 8, corroboration-bound). A third loop recovers
+# the early drain at strides 1, 2 and 8 (28 of 30) and
+# refutes a stopped bias every time (30 of 30), and the
+# saturating -0.65 bias never confirms at any coverage; but
+# it also confirms a sparse reporter still drifting -0.45
+# from 0.85 on 9 of 30 stride-8 walks (0 at two loops, 12
+# dense at two), and adds nothing once the beacon is dark
+# (charge 0.36: three-loop classification identical to the
+# two-loop one). Guidance: stride 4 or denser, two loops,
+# a third only on an inconclusive verdict from a beacon
+# still being heard. See the README v0.109.0 notes.
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
