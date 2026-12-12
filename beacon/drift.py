@@ -1476,6 +1476,9 @@ class DriftClassification:
     window_span_m: float | None = None
     detrended_residual_std_db: float | None = None
     battery_telemetry_loss_db: float | None = None
+    battery_report_count: int | None = None
+    battery_report_first_seq: int | None = None
+    battery_report_last_seq: int | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output, the exported
@@ -1504,7 +1507,12 @@ class DriftClassification:
         carried the spread after removing the position pattern,
         and ``battery_telemetry_loss_db`` is null when fewer than
         ten battery reports were fed or the classification was
-        written before v0.100.0, which first carried it."""
+        written before v0.100.0, which first carried it, and
+        ``battery_report_count`` / ``battery_report_first_seq``
+        / ``battery_report_last_seq`` say how many reports the
+        telemetry rests on and which steps they arrived at
+        (null count before v0.106.0, null sequences when no
+        report was fed)."""
         return {
             "id": self.id,
             "floor": self.floor,
@@ -1531,6 +1539,11 @@ class DriftClassification:
             "detrended_residual_std_db": self.detrended_residual_std_db,
             "battery_telemetry_loss_db":
                 self.battery_telemetry_loss_db,
+            "battery_report_count": self.battery_report_count,
+            "battery_report_first_seq":
+                self.battery_report_first_seq,
+            "battery_report_last_seq":
+                self.battery_report_last_seq,
         }
 
 
@@ -1556,6 +1569,9 @@ class RewalkConfirmation:
     rewalk_verdict: str
     rewalk_mean_residual_db: float
     rewalk_battery_telemetry_loss_db: float | None
+    rewalk_battery_report_count: int | None = None
+    rewalk_battery_report_first_seq: int | None = None
+    rewalk_battery_report_last_seq: int | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for dashboards and work orders."""
@@ -1569,6 +1585,12 @@ class RewalkConfirmation:
                 self.rewalk_mean_residual_db,
             "rewalk_battery_telemetry_loss_db":
                 self.rewalk_battery_telemetry_loss_db,
+            "rewalk_battery_report_count":
+                self.rewalk_battery_report_count,
+            "rewalk_battery_report_first_seq":
+                self.rewalk_battery_report_first_seq,
+            "rewalk_battery_report_last_seq":
+                self.rewalk_battery_report_last_seq,
         }
 
 
@@ -1622,7 +1644,13 @@ def confirm_battery_sag(first: DriftClassification,
             first_verdict=first.verdict,
             rewalk_verdict=rewalk.verdict,
             rewalk_mean_residual_db=rewalk.mean_residual_db,
-            rewalk_battery_telemetry_loss_db=telemetry)
+            rewalk_battery_telemetry_loss_db=telemetry,
+            rewalk_battery_report_count=(
+                rewalk.battery_report_count),
+            rewalk_battery_report_first_seq=(
+                rewalk.battery_report_first_seq),
+            rewalk_battery_report_last_seq=(
+                rewalk.battery_report_last_seq))
 
     if first.verdict != "battery-sag":
         return outcome(
@@ -1807,12 +1835,20 @@ class DriftMonitor:
         self._floor_height_m = floor_height_m
         self._floor_attenuation_db = floor_attenuation_db
         self._battery_max_rssi_loss_db = battery_max_rssi_loss_db
-        # Reported battery levels per beacon, in arrival order.
-        # Telemetry is not tied to a floor or a reference — the
-        # beacon reports its own charge — so no restart ever
-        # clears it; only reset() does. Bounded by the history
-        # length like every other per-beacon record.
-        self._battery_reports: dict[str, deque[float]] = {
+        # Reported battery levels per beacon, in arrival order,
+        # each stamped with the step sequence it arrived at —
+        # (seq, level). Telemetry is not tied to a floor or a
+        # reference — the beacon reports its own charge — so no
+        # restart ever clears it; only reset() does. Bounded by
+        # the history length like every other per-beacon record.
+        # The stamp is what lets a sparse report stream be told
+        # from a dense one after the fact: the predicted loss
+        # averages the first and last five reports, and without
+        # their sequences a report every eighth step (whose edge
+        # means sit well inside the walk) is indistinguishable
+        # from one every step (see the README v0.106.0 notes).
+        self._battery_reports: dict[
+            str, deque[tuple[int, float]]] = {
             b.id: deque(maxlen=history) for b in beacons}
         # (sequence, x, y, floor, residual) per beacon per floor: the
         # rolling window for the alarm and the classification — one
@@ -1982,7 +2018,8 @@ class DriftMonitor:
             self._raw_history[beacon_id].append(
                 (self._seq, x, y, floor, observed))
 
-    def observe_battery(self, battery: dict[str, float]) -> None:
+    def observe_battery(self, battery: dict[str, float],
+                        seq: int | None = None) -> None:
         """Feed reported battery levels: ``{beacon_id: level}``.
 
         Levels are fractions of full charge in [0, 1], as the
@@ -1991,7 +2028,26 @@ class DriftMonitor:
         Unknown beacon ids are ignored rather than failing the
         stream, the same convention as ``observe``; a level
         outside [0, 1] is a malformed report and raises.
+
+        ``seq`` is the step sequence the reports arrived at, so
+        a report can be aligned with the readings around it
+        when reporting is sparse or dropouts break index
+        alignment. It defaults to the monitor's own observation
+        count — a report fed after ``observe`` for step N (as
+        ``feed`` does) is stamped N, one fed before any
+        observation is stamped 0. A caller whose steps are not
+        the monitor's observations (the live tracker, whose
+        monitor is fed held steps in a flush) passes its own
+        step number instead. The stamp is recorded, never read
+        by the classifier: no verdict moves because of it.
         """
+        if seq is None:
+            seq = self._seq
+        if (not isinstance(seq, int) or isinstance(seq, bool)
+                or seq < 0):
+            raise ValueError(
+                f"battery report seq must be a non-negative "
+                f"int: got {seq!r}")
         for beacon_id, level in battery.items():
             if beacon_id not in self._beacons:
                 continue
@@ -1999,7 +2055,31 @@ class DriftMonitor:
                 raise ValueError(
                     f"battery level must be in [0, 1]: got {level} "
                     f"for beacon {beacon_id!r}")
-            self._battery_reports[beacon_id].append(level)
+            self._battery_reports[beacon_id].append((seq, level))
+
+    def battery_reports(
+            self, beacon_id: str) -> tuple[tuple[int, float], ...]:
+        """The reports fed for one beacon: ``(seq, level)`` pairs
+        in arrival order, oldest first. Empty when none were
+        fed. Raises on an unknown beacon, like
+        ``battery_telemetry_loss_db``."""
+        if beacon_id not in self._beacons:
+            raise ValueError(f"unknown beacon: {beacon_id!r}")
+        return tuple(self._battery_reports[beacon_id])
+
+    def _battery_report_span(
+            self, beacon_id: str
+    ) -> tuple[int, int | None, int | None]:
+        """How many reports a beacon's telemetry rests on, and
+        the step sequences of the first and last of them (None
+        when no report was fed). Carried on every
+        classification, so an exported verdict says whether its
+        predicted loss came from a report every step or one
+        every eighth step."""
+        reports = self._battery_reports[beacon_id]
+        if not reports:
+            return 0, None, None
+        return len(reports), reports[0][0], reports[-1][0]
 
     def battery_telemetry_loss_db(self, beacon_id: str
                                   ) -> float | None:
@@ -2016,7 +2096,8 @@ class DriftMonitor:
         """
         if beacon_id not in self._beacons:
             raise ValueError(f"unknown beacon: {beacon_id!r}")
-        reports = list(self._battery_reports[beacon_id])
+        reports = [level for _seq, level
+                   in self._battery_reports[beacon_id]]
         edge = TELEMETRY_EDGE_REPORTS
         if len(reports) < 2 * edge:
             return None
@@ -2862,6 +2943,8 @@ class DriftMonitor:
         window = list(self._window_for(beacon_id, floor))
         samples = len(window)
         if samples == 0:
+            count, first_seq, last_seq = (
+                self._battery_report_span(beacon_id))
             return DriftClassification(
                 id=beacon_id, floor=floor, verdict="uncertain",
                 mean_residual_db=0.0, residual_std_db=0.0,
@@ -2870,6 +2953,9 @@ class DriftMonitor:
                 long_history_readings=0, window_span_m=None,
                 battery_telemetry_loss_db=(
                     self.battery_telemetry_loss_db(beacon_id)),
+                battery_report_count=count,
+                battery_report_first_seq=first_seq,
+                battery_report_last_seq=last_seq,
                 reason=f"beacon unheard on floor {floor} — no "
                        "readings to classify")
         residuals = [entry[4] for entry in window]
@@ -3007,6 +3093,9 @@ class DriftMonitor:
             - _mean(long_trend_residuals[:long_half])
             if long_half else 0.0)
 
+        count, first_seq, last_seq = (
+            self._battery_report_span(beacon_id))
+
         def result(verdict: str, reason: str) -> DriftClassification:
             return DriftClassification(
                 id=beacon_id, floor=floor, verdict=verdict,
@@ -3026,7 +3115,10 @@ class DriftMonitor:
                 window_span_m=window_span_m,
                 detrended_residual_std_db=detrended_std,
                 battery_telemetry_loss_db=(
-                    self.battery_telemetry_loss_db(beacon_id)))
+                    self.battery_telemetry_loss_db(beacon_id)),
+                battery_report_count=count,
+                battery_report_first_seq=first_seq,
+                battery_report_last_seq=last_seq)
 
         if samples < self._min_samples:
             # A window shorter than the minimum blocks the routes

@@ -514,6 +514,14 @@ class LiveTracker:
         self._dark: dict[str, tuple[int, bool]] = {}
         self._last_t: float | None = None
         self._last: LivePosition | None = None
+        # Feed steps so far, counting from 1 — the sequence a
+        # battery report arriving on a step is stamped with, so
+        # the drift monitor can align reports with steps even
+        # though it is fed held readings in a flush (its own
+        # observation count lags the track until the consensus
+        # tally settles, then catches up in one go). Forgotten
+        # on reset, with the monitor's reports.
+        self._feed_seq = 0
         # The drift reference's exclusion scores: beacon id ->
         # the last DRIFT_CONSENSUS_WINDOW per-step scores for the
         # fit that leaves that beacon out. The incumbent exclusion
@@ -745,6 +753,7 @@ class LiveTracker:
             raise ValueError(
                 f"timestamps must not go backwards: {t} after {self._last_t}")
         self._last_t = t
+        self._feed_seq += 1
         if self._plan_t0 is None:
             # The plan counts down from the first reading.
             self._plan_t0 = t
@@ -758,7 +767,8 @@ class LiveTracker:
                 # not held with the steps waiting for the
                 # consensus reference to settle, and never
                 # restarted when that reference changes hands.
-                self._drift_monitor.observe_battery(battery)
+                self._drift_monitor.observe_battery(
+                    battery, seq=self._feed_seq)
         heard_now = set()
         for beacon_id, value in rssi.items():
             if beacon_id not in self.engine.beacons:
@@ -1121,6 +1131,7 @@ class LiveTracker:
         self._battery.clear()
         self._last_t = None
         self._last = None
+        self._feed_seq = 0
         self._drift_exclusion_scores.clear()
         self._drift_exclusion = None
         self._drift_pending.clear()

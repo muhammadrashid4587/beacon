@@ -161,7 +161,10 @@ library, no dependencies, no BLE hardware needed.
   drifting reporting bias stops or saturates; the outcome is
   confirmed, refuted, or honestly inconclusive in the band
   between, where a too-short re-walk and a still-drifting
-  bias both live.
+  bias both live. Battery reports are stamped with the step
+  they arrived at, and the stamp rides on every
+  classification and through the track export, so a
+  prediction made from sparse reporting says so.
 - Deployment planner: from each beacon's battery model and its
   current charge, the hours until it goes dark, until its RSSI
   loss crosses 3 dB, and until its extra noise crosses 2 dB —
@@ -8011,3 +8014,72 @@ verdict and its re-walk travel together, and the sequence
 numbers `observe_battery` still lacks (v0.104.0), without
 which a report cannot be aligned with the readings around
 it when reporting is sparse.
+
+## Battery report sequence numbers: sparse reporting is now visible
+
+The v0.105.0 notes ended with two pieces of plumbing left:
+the confirmation travelling with the live track and its
+export, and the sequence numbers `observe_battery` still
+lacked. This version does the second and the part of the
+first that rides on it. Every reported battery level is now
+stamped with the step sequence it arrived at —
+`observe_battery(battery, seq=...)`, defaulting to the
+monitor's own observation count, with the live tracker
+passing its feed-step number, since its monitor is fed held
+readings in a flush and its observation count lags the track
+until the consensus tally settles. `battery_reports(id)`
+returns the `(seq, level)` pairs in arrival order, every
+classification carries `battery_report_count` and the first
+and last report sequences, those fields ride through the
+live-track export (JSON and CSV, with pre-v0.106.0 files
+loading them as null), and `confirm_battery_sag` carries
+the re-walk's report span on the confirmation. The stamp is
+recorded, never read by the classifier: no verdict moves
+because of it, so every canonical tally stands by
+construction rather than by recount — zero new fakes, and
+zero recovered drains either.
+
+Why the stamp matters is measurable. The predicted loss
+averages the first and last five reports, so sparser
+reporting pulls both edge means inside the walk and shrinks
+the prediction, and without sequences that shrinkage was
+invisible after the fact — a report every eighth step looked
+exactly like one every step. Measured behaviour (v0.106.0,
+the v0.105.0 re-walk cells, seeds 1-30, telemetry leg only):
+a genuine drain at charge 0.36 still falling 0.12/hr over
+two loops predicts 2.53-3.03 dB of further loss with a
+report every step (mean 2.77, past the 1.5 dB confirmation
+gate on 30 of 30), 2.35-2.80 every second step (30 of 30),
+2.03-2.49 every fourth (30 of 30), and only 1.24-1.73 every
+eighth (mean 1.51, past the gate on 16 of 30) — at that
+density the last five reports sit at steps 41-73 instead of
+74-78, well before the cell empties, and the same drain
+predicts barely half the loss (seed 1: 2.98 dB dense, 1.56
+dB at stride 8, pinned by tests). On the step side sparse
+reporting manufactures nothing: a stopped bias predicts
+-0.31 to 0.23 dB dense and -0.27 to 0.17 at stride 8, under
+the 0.5 dB refutation bar on 30 of 30 either way, and a
+bias still drifting -0.65 predicts 0.82-1.35 dB dense but
+nothing at all every fourth step — the reported level
+saturates, the reports stop, and only five survive, under
+the ten a start-versus-end comparison needs, so the
+confirmation reads inconclusive rather than confirmed.
+Sparse reporting costs confirmations; it does not fake
+them, and now the classification says which density its
+prediction came from.
+
+The limits are stated the same way. The sequence is a step
+count, not a clock: two walks sampled at different densities
+stamp incomparable numbers, and a tracker step that locates
+nothing still advances the feed sequence while the monitor's
+readings do not, so report sequences and reading sequences
+diverge by the unlocated steps. The edge-mean comparison
+itself is unchanged — the stamp makes its span visible, it
+does not correct for it, and whether a span-aware comparison
+(recency-weighted edges, or a minimum span for the telemetry
+leg) recovers the stride-8 confirmations without opening
+the band to fakes is a measurement for a later version, not
+a threshold to move on this one. What is left of the
+v0.105.0 plumbing is the confirmation itself on the live
+track: a verdict and its re-walk still travel separately,
+joined by hand through `confirm_battery_sag`.

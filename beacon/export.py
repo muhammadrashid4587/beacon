@@ -658,7 +658,11 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
     ``battery_telemetry_loss_db`` is the RSSI loss increase the
     reported battery decline predicts — a file written before
     v0.100.0 carries no telemetry evidence at all, so it
-    defaults to null there too.
+    defaults to null there too — and ``battery_report_count``
+    / ``battery_report_first_seq`` / ``battery_report_last_seq``
+    say how many reports that prediction rests on and which
+    steps they arrived at — a file written before v0.106.0
+    carries no report sequences, so they default to null.
     """
     if raw is None:
         return []
@@ -717,6 +721,15 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
             "battery_telemetry_loss_db": (
                 None if c.get("battery_telemetry_loss_db") is None
                 else float(c["battery_telemetry_loss_db"])),
+            "battery_report_count": (
+                None if c.get("battery_report_count") is None
+                else int(c["battery_report_count"])),
+            "battery_report_first_seq": (
+                None if c.get("battery_report_first_seq") is None
+                else int(c["battery_report_first_seq"])),
+            "battery_report_last_seq": (
+                None if c.get("battery_report_last_seq") is None
+                else int(c["battery_report_last_seq"])),
         }
         for c in raw
     ]
