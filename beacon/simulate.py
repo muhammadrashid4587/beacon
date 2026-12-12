@@ -172,6 +172,8 @@ def two_floor_walk(width: float, height: float, steps_per_side: int,
     the jump between the two loops — the path does not model the
     stairs themselves), and walks the same loop upstairs. Useful for
     testing floor detection and within-floor accuracy in one run.
+    Raises ValueError for ``steps_per_side`` below 1, as
+    ``rectangular_walk`` does.
     """
     loop = rectangular_walk(width, height, steps_per_side, margin)
     return [(x, y, 0) for x, y in loop] + [(x, y, 1) for x, y in loop]
@@ -182,8 +184,15 @@ def rectangular_walk(width: float, height: float, steps_per_side: int,
     """A rectangular loop inside a room, inset ``margin`` from the walls.
 
     Returns the path as a list of (x, y) points, starting at the
-    bottom-left corner and walking clockwise.
+    bottom-left corner and walking clockwise. Raises ValueError
+    for ``steps_per_side`` below 1: before v0.126.0 that silently
+    returned an empty path, which the CLI's default walk then
+    crashed on (IndexError scoring zero steps) and
+    ``--drift-classify`` read as all-uncertain verdicts over an
+    empty walk, exit 0.
     """
+    if steps_per_side < 1:
+        raise ValueError("steps_per_side must be at least 1")
     corners = [
         (margin, margin),
         (width - margin, margin),

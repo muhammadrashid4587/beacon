@@ -323,7 +323,21 @@ output — `--deployment-plan`, `--replacement-schedule`, and
 `--map-overlay` without `--map-heatmap` — a non-default value
 is rejected (exit 2) instead of silently ignored, as it was
 before (`0`, `1`, `4`, `-1`, `inf` and `nan` all printed the
-identical output there).
+identical output there). The other walk-shaping globals got
+the same audit in v0.126.0: `--steps`, `--seed`, `--filter`
+and `--smoothing-noise-m` were silently ignored on every
+surface that simulates no walk (`--placement`,
+`--deployment-plan`, `--replacement-schedule`,
+`--validate-layout`, `--map-overlay`, and `--drift-sweep`,
+which takes `--sweep-seeds` instead), and `--filter` /
+`--smoothing-noise-m` were silently ignored by
+`--fingerprint` and `--drift-classify`, whose walks run no
+position filter and no smoother — a non-default value on
+those surfaces is now rejected (exit 2), the default typed
+or not stays accepted, and `--steps` below 1 where steps
+are used is an error instead of an IndexError crash on the
+default walk or all-`uncertain` verdicts over an empty
+`--drift-classify` walk, as it was before.
 
 Use it as a library:
 
@@ -2707,7 +2721,21 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   and poisoned every reading at `inf`/`nan`,
   `estimate_uncertainty` misreported `inf`/`nan` as a
   degenerate geometry, and `--smoothing-noise-m inf` smoothed
-  the demo track to nan).
+  the demo track to nan). The remaining walk-shaping globals
+  were audited in v0.126.0: `--steps`, `--seed`, `--filter`
+  and `--smoothing-noise-m` are rejected at non-default
+  values on the surfaces that simulate no walk
+  (`--placement`, `--deployment-plan`,
+  `--replacement-schedule`, `--validate-layout`,
+  `--map-overlay`, `--drift-sweep`), `--filter` and
+  `--smoothing-noise-m` likewise on `--fingerprint` and
+  `--drift-classify` (no filter or smoother runs there),
+  and `--steps` below 1 is an error where steps are used —
+  it crashed the default walk with IndexError and read as
+  all-`uncertain` over an empty drift-classify walk before;
+  the library's `rectangular_walk` / `two_floor_walk` reject
+  `steps_per_side` below 1 instead of returning an empty
+  path.
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`

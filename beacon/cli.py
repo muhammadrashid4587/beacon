@@ -126,6 +126,49 @@ def _reject_unused_noise(args: argparse.Namespace,
     return True
 
 
+# The walk-shaping globals and their defaults. A surface that
+# cannot use one of them rejects a non-default value (below);
+# the default, typed or not, asks for nothing the surface does
+# not already assume.
+_GLOBAL_FLAG_DEFAULTS = {
+    "--steps": ("steps", 10),
+    "--seed": ("seed", 7),
+    "--filter": ("filter", "kalman"),
+    "--smoothing-noise-m": ("smoothing_noise_m", None),
+}
+_ALL_GLOBALS = tuple(_GLOBAL_FLAG_DEFAULTS)
+_FILTER_GLOBALS = ("--filter", "--smoothing-noise-m")
+
+
+def _reject_unused_globals(args: argparse.Namespace, mode: str,
+                           unused: tuple[str, ...]) -> bool:
+    """True (after printing why) when a global cannot affect mode.
+
+    The v0.126.0 audit, following the ``--noise`` pattern of
+    v0.125.0: ``--steps``, ``--seed``, ``--filter`` and
+    ``--smoothing-noise-m`` are walk-shaping globals, but most
+    surfaces simulate no walk (placement, the forecast, the
+    schedule, layout validation, the map overlay, the drift
+    sweep with its own seed range), and the fingerprint and
+    drift-classify walks run no position filter and no
+    smoother. On those surfaces a non-default value used to be
+    silently ignored -- ``--placement --steps 3`` and
+    ``--fingerprint --filter moving_average`` printed the
+    identical output, exit 0. There is nothing to wire the
+    knob to, so it is rejected instead, one line per offending
+    flag. (A bad ``--smoothing-noise-m`` already errors
+    globally, before dispatch, on every surface.)
+    """
+    rejected = False
+    for flag in unused:
+        attr, default = _GLOBAL_FLAG_DEFAULTS[flag]
+        if getattr(args, attr) != default:
+            print(f"{flag} does not affect {mode}; drop it",
+                  file=sys.stderr)
+            rejected = True
+    return rejected
+
+
 def _parse_move_beacon(spec: str) -> tuple[str, float, float]:
     """Parse a --move-beacon ID:DX,DY spec, or raise ValueError."""
     beacon_id, displacement = spec.split(":", 1)
@@ -165,9 +208,15 @@ def run_drift_classify(args: argparse.Namespace) -> int:
     ``inf``/``nan`` printed all-healthy verdicts over nan
     residuals, exit 0. Zero stays legal -- a noiseless walk.
     """
+    if _reject_unused_globals(args, "--drift-classify",
+                              _FILTER_GLOBALS):
+        return 2
     if not math.isfinite(args.noise) or args.noise < 0:
         print("--noise must be finite and non-negative",
               file=sys.stderr)
+        return 2
+    if args.steps < 1:
+        print("--steps must be at least 1", file=sys.stderr)
         return 2
     loops = args.loops if args.loops is not None else 2
     if loops < 1:
@@ -293,6 +342,8 @@ def run_drift_sweep_cli(args: argparse.Namespace) -> int:
     ``--noise 0``, ``1``, ``4``, ``inf`` and ``nan`` all printed
     the identical 2 dB table, exit 0.
     """
+    if _reject_unused_globals(args, "--drift-sweep", _ALL_GLOBALS):
+        return 2
     try:
         loops = _parse_sweep_loops(args.sweep_loops)
         seeds = _parse_seed_range(args.sweep_seeds)
@@ -363,6 +414,8 @@ def run_deployment_plan(args: argparse.Namespace) -> int:
     forecast with no simulated readings in it, so a
     non-default value is rejected instead of ignored.
     """
+    if _reject_unused_globals(args, "--deployment-plan", _ALL_GLOBALS):
+        return 2
     if _reject_unused_noise(args, "--deployment-plan"):
         return 2
     try:
@@ -404,6 +457,9 @@ def run_replacement_schedule(args: argparse.Namespace) -> int:
     ``run_deployment_plan``), so a non-default value is
     rejected instead of ignored.
     """
+    if _reject_unused_globals(args, "--replacement-schedule",
+                              _ALL_GLOBALS):
+        return 2
     if _reject_unused_noise(args, "--replacement-schedule"):
         return 2
     try:
@@ -467,6 +523,8 @@ def run_placement(args: argparse.Namespace) -> int:
     zero the ellipse is undefined everywhere, which the library
     used to misreport as a degenerate layout.
     """
+    if _reject_unused_globals(args, "--placement", _ALL_GLOBALS):
+        return 2
     width = WARD_WIDTH_M if args.room_width is None else args.room_width
     height = (WARD_HEIGHT_M if args.room_height is None
               else args.room_height)
@@ -519,6 +577,9 @@ def run_fingerprint(args: argparse.Namespace) -> int:
     larger than the map is capped at the cell count, as in
     the library, and the header prints the effective k.
     """
+    if _reject_unused_globals(args, "--fingerprint",
+                              _FILTER_GLOBALS):
+        return 2
     k = 3 if args.fingerprint_k is None else args.fingerprint_k
     if k < 1:
         print("k must be at least 1", file=sys.stderr)
@@ -573,6 +634,8 @@ def run_validate_layout(args: argparse.Namespace) -> int:
     2), not a verdict: the library used to misreport it as
     ``cannot_triangulate``, blaming collinear beacons.
     """
+    if _reject_unused_globals(args, "--validate-layout", _ALL_GLOBALS):
+        return 2
     try:
         validation = validate_floor_layouts(
             default_beacons(), WARD_WIDTH_M, WARD_HEIGHT_M,
@@ -601,7 +664,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Simulate a BLE indoor-positioning walk.")
     parser.add_argument("--steps", type=int, default=10,
-                        help="steps per side of the rectangular walk")
+                        help="steps per side of the rectangular "
+                        "walk (at least 1; walk paths only -- "
+                        "rejected where it cannot affect the "
+                        "output, e.g. --placement)")
     parser.add_argument("--noise", type=float, default=2.0,
                         help="RSSI noise stddev in dB (simulated "
                         "on the walk paths, assumed on the "
@@ -610,11 +676,16 @@ def main(argv=None) -> int:
                         "--deployment-plan or --map-overlay "
                         "without --map-heatmap)")
     parser.add_argument("--seed", type=int, default=7,
-                        help="random seed (omit for a fresh run)")
+                        help="random seed for the walk paths "
+                        "(rejected where it cannot affect the "
+                        "output, e.g. --placement; --drift-sweep "
+                        "takes --sweep-seeds instead)")
     parser.add_argument("--filter", choices=("kalman", "moving_average"),
                         default="kalman",
-                        help="position filter (default: kalman; "
-                        "moving_average is the pre-0.5.0 default)")
+                        help="position filter for the default "
+                        "walk (default: kalman; moving_average is "
+                        "the pre-0.5.0 default; rejected on "
+                        "surfaces that run no filter)")
     parser.add_argument("--smoothing-noise-m", type=float,
                         default=None,
                         help="one scalar measurement-noise stddev in "
@@ -622,7 +693,8 @@ def main(argv=None) -> int:
                         "smoothed-track summary (omit it for the "
                         "per-step geometry noise; 1.0 reproduces the "
                         "pre-0.54.0 numbers, 2.0 the v0.54.0/v0.55.0 "
-                        "calibrated ones)")
+                        "calibrated ones; rejected on surfaces "
+                        "with no smoothed summary)")
     parser.add_argument("--map-overlay", default=None, metavar="PATH",
                         help="render a ward-map SVG overlay from an "
                         "exported live track (.json or .csv) instead "
@@ -922,6 +994,8 @@ def main(argv=None) -> int:
                   "cells in different colours; pick one",
                   file=sys.stderr)
             return 2
+        if _reject_unused_globals(args, "--map-overlay", _ALL_GLOBALS):
+            return 2
         plan = None
         if args.map_planner:
             try:
@@ -1002,6 +1076,9 @@ def main(argv=None) -> int:
     if not math.isfinite(args.noise) or args.noise < 0:
         print("--noise must be finite and non-negative",
               file=sys.stderr)
+        return 2
+    if args.steps < 1:
+        print("--steps must be at least 1", file=sys.stderr)
         return 2
     path = rectangular_walk(WARD_WIDTH_M, WARD_HEIGHT_M, args.steps)
     steps = simulate_walk(path, default_beacons(), noise_db=args.noise,
