@@ -417,6 +417,27 @@ error about 2.1 m with a noisy survey, comparable to trilateration's
 2.2 m on the same walks — and unlike trilateration it needs no
 calibrated path-loss constants at all.
 
+The k knob is on the CLI too (v0.120.0): `--fingerprint` surveys
+the default ward on the 2 m grid and locates a simulated walk,
+printing mean, median and worst error, and `--fingerprint-k K`
+sets how many nearest cells the lookup averages (default 3, the
+library default). Survey and walk both run at `--noise`; the walk
+is seeded `seed + 1000` so its noise is independent of the
+survey's — one shared seed flatters every k, because the walk
+then replays the survey's noise. Measured that way (seeds 1, 2,
+3, 7, 11, 2 dB): mean error 2.61 m at k=1, 2.13 m at k=3,
+2.03 m at k=4, 2.01 m at k=5 and 2.08 m at k=8, so the default
+sits near the optimum and snapping to a single cell is the
+expensive choice; a k past the 60-cell map caps at the map size
+and drags every estimate toward the ward centre (5.28 m on the
+default seed).
+
+```bash
+python3 -m beacon.cli --fingerprint
+python3 -m beacon.cli --fingerprint --fingerprint-k 1
+python3 -m beacon.cli --fingerprint --fingerprint-k 5 --noise 3
+```
+
 ## Multi-floor
 
 Give each beacon a `floor` (`Beacon("E", 0, 0, floor=1)`; the
@@ -2252,7 +2273,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   the best cell), `grid_points` survey grids, repeated samples
   averaged per cell, unheard beacons left out of the comparison
   (v0.6.0); noisy-survey mean error ~2.1 m, comparable to
-  trilateration, with no path-loss model involved
+  trilateration, with no path-loss model involved. The k knob
+  reached the CLI in v0.120.0 (`--fingerprint` with
+  `--fingerprint-k K`, default 3; the walk is seeded
+  `seed + 1000` so its noise is independent of the survey's,
+  which a shared seed flatters — k=3 reads 1.88 m instead of
+  2.13 m over seeds 1, 2, 3, 7, 11 at 2 dB; k=1 costs
+  2.61 m, k=5 is the measured optimum at 2.01 m, and a k
+  past the 60-cell map caps at the map size).
 - Multi-floor support (beacon z coordinate, floor detection) —
   done: `Beacon.floor`, a `1 / distance` floor vote with a
   confidence score, `estimate_with_floor` returning a `Position`

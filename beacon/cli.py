@@ -26,6 +26,8 @@ Usage:
     python -m beacon.cli --placement [--placement-beacons 4]
         [--objective mean|worst] [--refine]
         [--room-width 20] [--room-height 12]
+    python -m beacon.cli --fingerprint [--fingerprint-k 3]
+        [--noise 2.0] [--seed 7] [--steps 10]
 """
 
 import argparse
@@ -41,6 +43,7 @@ from .deployment import (DEFAULT_LOSS_THRESHOLD_DB,
                          plan_deployment)
 from .drift import DEFAULT_WINDOW, DriftMonitor
 from .engine import PositioningEngine
+from .fingerprint import build_fingerprint_map, grid_points
 from .map_overlay import load_track_for_overlay, render_map_overlay
 from .placement import advise_placement
 from .replay import render_track_replay
@@ -417,6 +420,62 @@ def run_placement(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_fingerprint(args: argparse.Namespace) -> int:
+    """Survey the default ward and locate a walk by fingerprint.
+
+    ``--fingerprint-k`` is the k of the k-NN lookup (default 3,
+    the library default): k=1 snaps to the single best-matching
+    survey cell, larger k interpolates between neighbouring
+    cells, and k past the useful range drags the estimate
+    toward the ward centre. Measured on the default ward
+    (60 cells on a 2 m grid, survey and walk both at 2 dB
+    noise, seeds 1, 2, 3, 7, 11): mean error 2.61 m at k=1,
+    2.13 m at k=3, 2.03 m at k=4, 2.01 m at k=5 and 2.08 m
+    at k=8, so the default sits near the optimum and the
+    knob mainly exposes how much snapping (k=1) costs. The
+    walk is seeded ``seed + 1000`` so its noise is
+    independent of the survey's: reusing one seed for both
+    flatters every k (k=3 reads 1.88 m instead of 2.13 m)
+    because the walk then replays the survey's noise. A k
+    larger than the map is capped at the cell count, as in
+    the library, and the header prints the effective k.
+    """
+    k = 3 if args.fingerprint_k is None else args.fingerprint_k
+    if k < 1:
+        print("k must be at least 1", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.noise) or args.noise < 0:
+        print("--noise must be finite and non-negative",
+              file=sys.stderr)
+        return 2
+    if args.steps < 1:
+        print("--steps must be at least 1", file=sys.stderr)
+        return 2
+    beacons = default_beacons()
+    cells = grid_points(WARD_WIDTH_M, WARD_HEIGHT_M, spacing=2.0)
+    survey = simulate_walk(cells, beacons, noise_db=args.noise,
+                           seed=args.seed)
+    radio_map = build_fingerprint_map(beacons, survey)
+    path = rectangular_walk(WARD_WIDTH_M, WARD_HEIGHT_M, args.steps)
+    steps = simulate_walk(path, beacons, noise_db=args.noise,
+                          seed=args.seed + 1000)
+    errors = []
+    for step in steps:
+        est = radio_map.locate(step["rssi"], k=k)
+        true = step["true"]
+        errors.append(math.hypot(est[0] - true[0],
+                                 est[1] - true[1]))
+    capped = (f" (capped from {k})" if k > len(radio_map) else "")
+    print(f"fingerprint: k={min(k, len(radio_map))}{capped}, "
+          f"{len(radio_map)} survey cells (2 m grid), "
+          f"{len(steps)} walk steps, "
+          f"noise {args.noise:g} dB, seed {args.seed}")
+    print(f"mean error: {statistics.mean(errors):.2f} m")
+    print(f"median error: {statistics.median(errors):.2f} m")
+    print(f"worst error: {max(errors):.2f} m")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Simulate a BLE indoor-positioning walk.")
@@ -622,6 +681,23 @@ def main(argv=None) -> int:
                         help="with --placement, follow the greedy "
                         "pass with single-beacon relocations "
                         "while a move improves --objective")
+    parser.add_argument("--fingerprint", action="store_true",
+                        help="survey the default ward on a 2 m "
+                        "grid and locate a simulated walk by "
+                        "radio-map fingerprinting instead of "
+                        "trilateration — uses --noise for both "
+                        "the survey and the walk, --seed for "
+                        "the survey (the walk is seeded "
+                        "seed + 1000 so its noise is "
+                        "independent) and --steps per side")
+    parser.add_argument("--fingerprint-k", type=int, default=None,
+                        metavar="K",
+                        help="with --fingerprint, how many "
+                        "nearest survey cells the k-NN lookup "
+                        "averages (default: 3, the library "
+                        "default; 1 snaps to the best cell, "
+                        "larger values interpolate and then "
+                        "drag toward the ward centre)")
     parser.add_argument("--battery-levels", default=None,
                         metavar="ID=LEVEL,...",
                         help="with --deployment-plan or --map-planner, "
@@ -637,6 +713,12 @@ def main(argv=None) -> int:
     if (args.smoothing_noise_m is not None
             and args.smoothing_noise_m <= 0):
         parser.error("--smoothing-noise-m must be positive")
+
+    if args.fingerprint:
+        return run_fingerprint(args)
+
+    if args.fingerprint_k is not None:
+        parser.error("--fingerprint-k needs --fingerprint")
 
     if args.placement:
         return run_placement(args)
