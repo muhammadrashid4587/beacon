@@ -175,6 +175,12 @@ library, no dependencies, no BLE hardware needed.
   recovers an early drain's at any reporting density but
   confirms a still-drifting reporting lie at the dense
   rate, and neither helps once the beacon has gone dark.
+  And the third loop is read for everyone or not at all
+  (v0.113.0): extending only an inconclusive re-walk keeps
+  every two-loop confirmation and adds the ones the third
+  loop turns, fakes included, while reading the outcome at
+  three loops collects the fake confirmations that fall
+  back on the longer history too.
   Geometry is measured too (v0.110.0): refutation survives
   an offset or jittered re-walk path, a noisier device and
   a beacon moved between walks, while confirmation swings
@@ -8616,3 +8622,84 @@ procedural core stands, narrowed but not retired: same
 loop, comparable device, position checked before a
 confirmation is acted on — and a refutation that needs
 none of it.
+
+## The third loop is read for everyone, or not at all
+
+The v0.109.0 coverage notes ended with procedural guidance:
+spend a third loop only on an inconclusive verdict from a
+beacon still alive enough to be heard. This version measured
+that protocol against its alternative — walk three loops and
+read the outcome there for everyone, confirmations included —
+over dense re-walks, seeds 1-60, on the canonical loop and
+the offset-away, jitter and moved-away variants of v0.110.0,
+with the v0.111.0 moved gate and the v0.112.0 distance gate
+in place. The three-loop walk is the two-loop walk continued
+(same seed, same first eighty steps), so every transition is
+the third loop's doing. No classifier code moved; what ships
+is the measured protocol, and it reverses the v0.109.0
+guidance.
+
+Measured behaviour (v0.113.0; confirmed of 60, seeds 1-60,
+dense re-walks; genuine is both charges combined, of 120):
+
+| re-walk | genuine, 2 loops | extend inconclusive only | read at 3 | fake, 2 loops | extend only | read at 3 |
+|---|---|---|---|---|---|---|
+| canonical | 73 | 105 | 101 | 16 | 24 | 12 |
+| loop offset away | 96 | 115 | 110 | 23 | 38 | 23 |
+| path jitter | 80 | 110 | 106 | 14 | 26 | 15 |
+| D moved away | 106 | 115 | 114 | 14 | 26 | 17 |
+
+Extending only the inconclusive re-walks is a one-way
+ratchet: it keeps every two-loop confirmation and adds the
+inconclusive walks the third loop turns, so across the four
+variants genuine confirmations rise from 355 of 480 to 445
+and drifting-bias fakes from 67 of 240 to 114. Reading
+everyone at three loops takes genuine to 431 and leaves
+fakes at 67, exactly the two-loop tally. The third loop
+newly confirms 47 inconclusive fakes — it grows the lie's
+evidence exactly as v0.109.0 measured — and just as many
+two-loop fake confirmations fall back to inconclusive on
+the longer history; only the read-everyone protocol collects
+both halves. On the canonical loop the asymmetry is sharpest
+per walk: 12 of the 16 fake confirmations fall back (seed 5
+reads `battery-sag` at two loops, `healthy` at three,
+inconclusive despite predicting 3.73 dB), against 4 of 73
+genuine, and it holds in both seed halves (fakes read at
+three: 5 and 7 of 30, against 13 and 11 extend-only).
+
+The telemetry leg is not what separates them: its median
+prediction grows for both cells (genuine at charge 0.60,
+2.02 to 3.51 dB; drifting bias, 1.92 to 3.84), because a
+bias that keeps drifting keeps predicting. The RSSI
+corroboration is: the genuine re-walk's own `battery-sag`
+verdicts go from 20 of 60 to 47, while the fake's stay at
+10 and its `healthy` verdicts go from 33 to 42. A step stops
+corroborating on a longer history; a drain starts. That is
+also why the fallbacks are not a threshold artifact — the
+fake confirmations that survive at three loops are a
+different set from the ones that confirmed at two (4 of 12
+canonical), so a two-loop confirmation is provisional
+evidence about a walk that has not finished, not a verdict
+to bank.
+
+The limits are the same shape as every version of this
+evidence. Reading at three is not free: everyone walks the
+third loop, including the walks two loops already decided,
+where extend-only walks it on the inconclusive share alone
+(canonical genuine at charge 0.60, 35 of 60; the fake cell,
+44 of 60 — and the walker does not know which cell they are
+in). It costs genuine confirmations, 14 of 445 across the
+variants against the ratchet, seed 1 at charge 0.60 among
+them. And it does nothing where the earlier versions said
+nothing helps: the charge-0.36 drain is dark inside the
+second loop and gains almost nothing under either protocol
+(canonical 48 of 60 to 50 extend-only, 49 read at three),
+the stopped bias refutes 59 of 60 at two loops and 60 at
+three with none confirmed either way, and the saturating
+-0.65 bias confirms 0 of 60 under both, its reports stopping
+inside the first loop however long the walk runs. The
+guidance the measurement supports replaces v0.109.0's: if a
+third loop is worth walking, walk it before reading the
+outcome at all — a confirmation read at two loops and never
+re-read is the ratchet's, fakes included — and a refutation
+still needs none of it.
