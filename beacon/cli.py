@@ -23,6 +23,8 @@ Usage:
     python -m beacon.cli --replacement-schedule
         [--battery-levels A=0.9,B=0.6] [--drain-rate 0.05]
         [--swap-lead-hours 2]
+    python -m beacon.cli --placement [--placement-beacons 4]
+        [--objective mean|worst] [--refine]
 """
 
 import argparse
@@ -39,6 +41,7 @@ from .deployment import (DEFAULT_LOSS_THRESHOLD_DB,
 from .drift import DEFAULT_WINDOW, DriftMonitor
 from .engine import PositioningEngine
 from .map_overlay import load_track_for_overlay, render_map_overlay
+from .placement import advise_placement
 from .replay import render_track_replay
 from .schedule import replacement_schedule
 from .simulate import (rectangular_walk, simulate_multifloor_walk,
@@ -362,6 +365,46 @@ def run_replacement_schedule(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_placement(args: argparse.Namespace) -> int:
+    """Print advised beacon spots for the default ward.
+
+    ``--objective`` picks what the greedy pass optimises (the
+    mean 95% ellipse semi-major axis, or the worst test point's
+    axis) and ``--refine`` then relocates placed beacons one at
+    a time while a move improves that objective — the v0.117.0
+    knobs, previously library-only. The score line always
+    reports both measures, so refining the mean cannot hide
+    what it does to the worst point (3.70 m mean, 15.41 m worst
+    on the default ward) and worst + refine shows its trade
+    too (8.82 m worst at a 4.88 m mean).
+    """
+    try:
+        advice = advise_placement(
+            WARD_WIDTH_M, WARD_HEIGHT_M, args.placement_beacons,
+            objective=args.objective or "mean",
+            refine=args.refine)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"placement: {len(advice.beacons)} beacons, "
+          f"{advice.width:.0f} x {advice.height:.0f} m ward, "
+          f"objective={advice.objective}, "
+          f"refined={'yes' if advice.refined else 'no'}")
+    print(f"{'beacon':>6} {'x m':>6} {'y m':>6}")
+    for beacon in advice.beacons:
+        print(f"{beacon.id:>6} {beacon.x:6.1f} {beacon.y:6.1f}")
+    score = advice.score
+    worst_at = (f" at ({score.worst_point[0]:.1f}, "
+                f"{score.worst_point[1]:.1f})"
+                if score.worst_point is not None else "")
+    print(f"mean 95% semi-major: {score.mean_semi_major:.2f} m")
+    print(f"worst 95% semi-major: {score.worst_semi_major:.2f} m"
+          f"{worst_at}")
+    print(f"test points: {score.n_points} "
+          f"({score.degenerate_points} degenerate)")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Simulate a BLE indoor-positioning walk.")
@@ -533,6 +576,28 @@ def main(argv=None) -> int:
                         "swap earlier by this many hours so the "
                         "cells are ordered ahead of the failure "
                         "(default: 0)")
+    parser.add_argument("--placement", action="store_true",
+                        help="advise where to mount beacons in "
+                        "the default ward instead of simulating "
+                        "a walk — greedy by --objective, with "
+                        "single-beacon relocation refinement "
+                        "under --refine")
+    parser.add_argument("--placement-beacons", type=int, default=4,
+                        metavar="N",
+                        help="with --placement, how many beacons "
+                        "to place (default: 4, at least 3)")
+    parser.add_argument("--objective", choices=("mean", "worst"),
+                        default=None,
+                        help="with --placement, optimise the mean "
+                        "95%% ellipse semi-major axis or the "
+                        "worst test point's axis (default: mean; "
+                        "worst alone still validates thin on "
+                        "four beacons, worst with --refine does "
+                        "not)")
+    parser.add_argument("--refine", action="store_true",
+                        help="with --placement, follow the greedy "
+                        "pass with single-beacon relocations "
+                        "while a move improves --objective")
     parser.add_argument("--battery-levels", default=None,
                         metavar="ID=LEVEL,...",
                         help="with --deployment-plan or --map-planner, "
@@ -548,6 +613,14 @@ def main(argv=None) -> int:
     if (args.smoothing_noise_m is not None
             and args.smoothing_noise_m <= 0):
         parser.error("--smoothing-noise-m must be positive")
+
+    if args.placement:
+        return run_placement(args)
+
+    if (args.objective is not None or args.refine
+            or args.placement_beacons != 4):
+        parser.error("--objective, --refine and "
+                     "--placement-beacons need --placement")
 
     if args.deployment_plan:
         return run_deployment_plan(args)

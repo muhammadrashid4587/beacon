@@ -1615,7 +1615,19 @@ four-beacon layout on both measures (2.78 m mean, 7.20 m worst
 greedy; 2.95 m / 3.84 m worst + refine, at about 16 s of
 relocation scans against under a second greedy), so adding
 beacons remains the stronger lever — rearranging four is now
-at least possible. Adding a beacon can only add
+at least possible. The knobs are on the CLI too (v0.118.0),
+for the default ward:
+
+```bash
+python3 -m beacon.cli --placement
+python3 -m beacon.cli --placement --objective worst --refine
+python3 -m beacon.cli --placement --placement-beacons 6
+```
+
+It prints each advised spot plus both score measures — mean
+and worst 95% semi-major axis, with the worst point's
+coordinates — so refining the mean cannot hide its 15.41 m
+worst point behind the 3.70 m mean. Adding a beacon can only add
 information to the least-squares system, so the mean uncertainty
 never gets worse as beacons are added. The advice assumes the
 log-distance model with the beacons' own exponents and the
@@ -2319,6 +2331,9 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   worst + refine reaches 8.82 m and validates ok at a 4.88 m
   mean, and refining the mean sacrifices the worst point
   (3.70 m mean, 15.41 m worst).
+  The knobs reached the CLI in v0.118.0 (`--placement`
+  with `--objective mean|worst`, `--refine` and
+  `--placement-beacons N`, printing both score measures).
 - Live tracking mode (stream RSSI readings, emit a live position
   per reading) — done: `LiveTracker` wraps the engine, merges
   partial scans across beacons, ages out readings older than
