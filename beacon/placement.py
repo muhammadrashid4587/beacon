@@ -14,11 +14,21 @@ semi-major axis over a grid of test points — and picks a layout
 greedily: the first beacon goes at the room centre, the second as
 far from it as possible (two beacons cannot localise, so the
 ellipse cannot rank them yet), and each further beacon goes where
-it most reduces the mean semi-major axis over the test grid.
-Adding a beacon can only add information to the weighted
-least-squares system, so the mean uncertainty never gets worse as
-beacons are added; the greedy choice just takes the biggest
-improvement available at each step.
+it most reduces the objective over the test grid — the mean
+semi-major axis by default, or the worst point's axis with
+``objective="worst"`` for a ward that cares about its thinnest
+corner more than its average. Adding a beacon can only add
+information to the weighted least-squares system, so the mean
+uncertainty never gets worse as beacons are added; the greedy
+choice just takes the biggest improvement available at each step.
+Greedy placement is also only a starting point — the first two
+beacons are placed by spread, not by the ellipse, and no placed
+beacon ever moves — so ``refine=True`` follows the greedy pass
+with single-beacon relocations: each beacon in turn tries every
+unused candidate spot, keeping any move that improves the
+objective, until no single move does. That local search is what
+actually rearranges a layout; the objective alone only re-ranks
+the greedy additions (measured in the v0.117.0 notes).
 
 The advice is only as good as the model: it assumes the
 log-distance path-loss model with the beacons' own exponents and
@@ -62,12 +72,19 @@ class PlacementAdvice:
     ``beacons`` are in placement order with ids ``P1`` .. ``Pn``;
     ``score`` is the layout's coverage over the test grid, and
     ``width`` / ``height`` are the room dimensions in metres.
+    ``objective`` is the measure the layout was picked for
+    (``"mean"`` or ``"worst"``) and ``refined`` says whether the
+    single-beacon relocation pass ran after the greedy pass, so a
+    consumer can tell a mean-optimal layout from a worst-case one
+    without re-deriving it from the score.
     """
 
     beacons: list[Beacon]
     score: LayoutScore
     width: float
     height: float
+    objective: str = "mean"
+    refined: bool = False
 
 
 def placement_uncertainty(beacons: list[Beacon], x: float, y: float,
@@ -135,17 +152,44 @@ def score_layout(beacons: list[Beacon], width: float, height: float,
         n_points=len(points))
 
 
-def _score_key(score: LayoutScore) -> tuple[int, float]:
-    """Greedy comparison key: fewer degenerate points first, then
-    a smaller mean semi-major axis, so trials that leave a test
-    point undefined never win over ones that cover the room."""
-    return (score.degenerate_points, score.mean_semi_major)
+def _score_key(score: LayoutScore,
+               objective: str = "mean") -> tuple[int, float, float]:
+    """Comparison key for a layout under ``objective``: fewer
+    degenerate points first, so trials that leave a test point
+    undefined never win over ones that cover the room, then the
+    objective's own measure — the mean semi-major axis, or the
+    worst point's axis for ``objective="worst"`` — with the other
+    measure as the tiebreak, so equal worst points still prefer
+    the better average (and vice versa)."""
+    if objective == "worst":
+        return (score.degenerate_points, score.worst_semi_major,
+                score.mean_semi_major)
+    return (score.degenerate_points, score.mean_semi_major,
+            score.worst_semi_major)
+
+
+def _improves(new: LayoutScore, current: LayoutScore,
+              objective: str) -> bool:
+    """Whether ``new`` beats ``current`` under ``objective`` by
+    more than float noise on the primary measure, so the
+    relocation pass cannot cycle on equal layouts."""
+    if new.degenerate_points != current.degenerate_points:
+        return new.degenerate_points < current.degenerate_points
+    if objective == "worst":
+        primary = current.worst_semi_major - new.worst_semi_major
+    else:
+        primary = current.mean_semi_major - new.mean_semi_major
+    if abs(primary) > 1e-9:
+        return primary > 0
+    return _score_key(new, objective) < _score_key(current, objective)
 
 
 def advise_placement(width: float, height: float, n_beacons: int,
                      candidate_spacing: float = 2.0,
                      test_spacing: float = 1.0,
-                     sigma_rssi_db: float = 2.0) -> PlacementAdvice:
+                     sigma_rssi_db: float = 2.0,
+                     objective: str = "mean",
+                     refine: bool = False) -> PlacementAdvice:
     """Suggest where to mount ``n_beacons`` beacons in a room.
 
     Candidate spots are a grid over the ``width`` x ``height``
@@ -154,10 +198,19 @@ def advise_placement(width: float, height: float, n_beacons: int,
     walls, so test points never sit on a candidate spot). The
     first beacon goes at the candidate nearest the room centre,
     the second at the candidate farthest from it, and each further
-    beacon at the spot that most reduces the mean 95% ellipse
-    semi-major axis over the test grid. Raises ValueError for
-    fewer than three beacons, non-positive dimensions or spacings,
-    or more beacons than candidate spots.
+    beacon at the spot that most reduces the objective over the
+    test grid: the mean 95% ellipse semi-major axis for
+    ``objective="mean"`` (the default), or the worst test point's
+    axis for ``objective="worst"``, which trades average coverage
+    for the thinnest corner. With ``refine=True`` the greedy
+    layout is then improved by single-beacon relocations — each
+    beacon tries every unused candidate spot, keeping moves that
+    improve the objective, until no single move does — because
+    the greedy pass never moves a placed beacon and its first two
+    placements are by spread, not by the ellipse. Raises
+    ValueError for fewer than three beacons, non-positive
+    dimensions or spacings, an unknown objective, or more beacons
+    than candidate spots.
     """
     if n_beacons < 3:
         raise ValueError("placement needs at least 3 beacons")
@@ -165,6 +218,9 @@ def advise_placement(width: float, height: float, n_beacons: int,
         raise ValueError("width and height must be positive")
     if candidate_spacing <= 0 or test_spacing <= 0:
         raise ValueError("spacings must be positive")
+    if objective not in ("mean", "worst"):
+        raise ValueError(
+            f"objective must be 'mean' or 'worst', not {objective!r}")
     candidates = grid_points(width, height, candidate_spacing,
                              margin=1.0)
     if n_beacons > len(candidates):
@@ -187,25 +243,49 @@ def advise_placement(width: float, height: float, n_beacons: int,
     placed.append(second)
     remaining.remove(second)
 
+    def _score(spots):
+        trial = [Beacon(f"P{i + 1}", x, y)
+                 for i, (x, y) in enumerate(spots)]
+        return score_layout(trial, width, height, test_spacing,
+                            sigma_rssi_db, margin=0.5)
+
     # Greedy from the third beacon on: try every remaining spot,
-    # keep the one that most reduces the mean semi-major axis.
+    # keep the one that most reduces the objective.
     while len(placed) < n_beacons:
         best_spot = None
         best_score = None
         for spot in remaining:
-            trial = [Beacon(f"P{i + 1}", x, y)
-                     for i, (x, y) in enumerate(placed + [spot])]
-            score = score_layout(trial, width, height, test_spacing,
-                                 sigma_rssi_db, margin=0.5)
-            if best_score is None or _score_key(score) < _score_key(
-                    best_score):
+            score = _score(placed + [spot])
+            if best_score is None or _score_key(
+                    score, objective) < _score_key(best_score,
+                                                   objective):
                 best_spot, best_score = spot, score
         placed.append(best_spot)
         remaining.remove(best_spot)
 
+    if refine:
+        # Single-beacon relocations until no move improves the
+        # objective. Deterministic: beacons in placement order,
+        # candidate spots in grid order, a move is kept as soon
+        # as it improves, and the scan continues from there.
+        current = _score(placed)
+        improved = True
+        while improved:
+            improved = False
+            for index in range(len(placed)):
+                for spot in candidates:
+                    if spot in placed:
+                        continue
+                    trial = list(placed)
+                    trial[index] = spot
+                    score = _score(trial)
+                    if _improves(score, current, objective):
+                        placed, current = trial, score
+                        improved = True
+
     beacons = [Beacon(f"P{i + 1}", x, y)
                for i, (x, y) in enumerate(placed)]
-    score = score_layout(beacons, width, height, test_spacing,
-                         sigma_rssi_db, margin=0.5)
+    score = _score(placed)
     return PlacementAdvice(beacons=beacons, score=score,
-                           width=width, height=height)
+                           width=width, height=height,
+                           objective=objective, refined=refine)

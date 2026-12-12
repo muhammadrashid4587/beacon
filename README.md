@@ -67,7 +67,10 @@ library, no dependencies, no BLE hardware needed.
   suggests where to mount the beacons so the 95% ellipse stays
   small across the whole room, instead of mounting them where it
   is convenient and finding out later that one corner is barely
-  located.
+  located — by mean ellipse, or by the worst point's ellipse
+  (`objective="worst"`) with an optional relocation refinement
+  (`refine=True`) for a ward that cares about its thinnest
+  corner more than its average.
 - Live tracking mode: a tracker that consumes a stream of RSSI
   readings as they arrive and emits a live position per reading,
   with the 95% confidence ellipse attached — partial scans merge
@@ -1593,10 +1596,26 @@ The greedy choice optimises the mean, so it trades the worst
 point for the average one: on the default ward the four-corner
 layout averages 6.30 m with a worst point of 8.33 m, while the
 advised layout averages 4.30 m but its worst point (the far
-corner, thinly covered) is 11.16 m. If worst-case coverage
-matters, add beacons instead of rearranging four: six advised
-beacons average 2.78 m with a worst point of 7.20 m, better than
-the corners on both measures. Adding a beacon can only add
+corner, thinly covered) is 11.16 m — over the layout
+validator's 10 m limit, so the advised layout itself validates
+`thin`. Two knobs address that (v0.117.0):
+`advise_placement(..., objective="worst")` ranks each greedy
+addition by the worst point's axis instead of the mean, and
+`refine=True` follows the greedy pass with single-beacon
+relocations, each beacon trying every unused candidate spot
+while a move improves the objective. Measured on the default
+ward, the objective alone only reaches a 10.68 m worst point
+(mean 4.40 m) — still thin, because the first two beacons are
+placed by spread and no placed beacon moves — while worst +
+refine reaches 8.82 m worst at a 4.88 m mean and validates ok,
+still well under the corners' mean though not their worst
+point. Refining the mean instead is the cautionary tale: mean
+3.70 m, worst 15.41 m. Six advised beacons still beat every
+four-beacon layout on both measures (2.78 m mean, 7.20 m worst
+greedy; 2.95 m / 3.84 m worst + refine, at about 16 s of
+relocation scans against under a second greedy), so adding
+beacons remains the stronger lever — rearranging four is now
+at least possible. Adding a beacon can only add
 information to the least-squares system, so the mean uncertainty
 never gets worse as beacons are added. The advice assumes the
 log-distance model with the beacons' own exponents and the
@@ -2294,7 +2313,12 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   vs 8.33 m) since the mean-optimal layout leaves the far
   corner thin — six advised beacons beat the corners on both
   measures (2.78 m mean, 7.20 m worst), and adding a beacon
-  never worsens the mean.
+  never worsens the mean. A worst-point objective and a
+  relocation refinement followed in v0.117.0: worst alone
+  reaches only 10.68 m worst on four beacons (still `thin`),
+  worst + refine reaches 8.82 m and validates ok at a 4.88 m
+  mean, and refining the mean sacrifices the worst point
+  (3.70 m mean, 15.41 m worst).
 - Live tracking mode (stream RSSI readings, emit a live position
   per reading) — done: `LiveTracker` wraps the engine, merges
   partial scans across beacons, ages out readings older than
@@ -8950,3 +8974,68 @@ early drain is the walk most likely to turn, a
 peer-blocked late drain is dark already and no
 threshold rescues it, so check the beacon instead —
 and a refutation still needs none of it.
+
+## Rearranging four beacons: the worst-point objective needs refinement
+
+The placement advisor has carried an honest embarrassment since
+v0.14.0: its greedy pass optimises the mean 95% ellipse
+semi-major axis, so the four-beacon layout it advises for the
+default 20 x 12 m ward averages 4.30 m but leaves a worst
+point of 11.16 m — over the layout validator's 10 m limit, so
+the advised layout validates `thin` against the project's own
+check, and the README's advice was to add beacons instead of
+rearranging four. This version measures whether rearranging
+four can work, with two knobs on `advise_placement`:
+`objective="worst"` ranks each greedy addition by the worst
+test point's axis (the mean as tiebreak) instead of the mean,
+and `refine=True` follows the greedy pass with single-beacon
+relocations — each beacon tries every unused candidate spot,
+keeping any move that improves the objective, until no single
+move does. `PlacementAdvice` now carries `objective` and
+`refined`, so a consumer can tell which layout it got. The
+default call is unchanged, layout and score identical.
+
+Measured behaviour (v0.117.0; default 20 x 12 m ward, 2 m
+candidate grid, 1 m test grid at 0.5 m margin, 2 dB RSSI
+noise):
+
+| layout | mean | worst | validates |
+|---|---|---|---|
+| four corners | 6.30 m | 8.33 m | ok |
+| 4 greedy, mean (default) | 4.30 m | 11.16 m | thin |
+| 4 greedy, worst | 4.40 m | 10.68 m | thin |
+| 4 worst + refine | 4.88 m | 8.82 m | ok |
+| 4 mean + refine | 3.70 m | 15.41 m | thin |
+| 6 greedy, mean | 2.78 m | 7.20 m | ok |
+| 6 greedy, worst | 3.32 m | 7.15 m | ok |
+| 6 worst + refine | 2.95 m | 3.84 m | ok |
+
+The objective alone does not fix four beacons: it improves
+the worst point by 0.48 m for 0.10 m of mean and still
+validates thin, because the greedy pass places its first two
+beacons by spread — centre, then farthest from it — and never
+moves a placed beacon, so re-ranking the additions only
+chooses which thin corner to leave. The relocation pass is
+what rearranges: worst + refine moves two of the four beacons
+and lands at (5, 9), (19, 11), (5, 11), (13, 1), worst point
+8.82 m, validating ok with a mean still 1.41 m better than
+the corners — though the corners keep the better worst point
+(8.33 m), so a ward that cares only about its thinnest corner
+should still mount in the corners, and a ward that cares
+about both now has a four-beacon option that was not there
+before. The same pass under the mean objective is the
+cautionary tale: it improves the mean to 3.70 m by abandoning
+the worst point to 15.41 m, worse than the greedy layout it
+started from — refine the objective you actually care about.
+At six beacons the objective alone is nearly free of effect
+(worst 7.20 to 7.15 m for 0.53 m of mean, since the greedy
+mean layout is already even), while worst + refine halves
+the worst point to 3.84 m at a 2.95 m mean. The cost is
+runtime: the relocation scans score every candidate spot for
+every beacon per pass, about 1.7 s for four beacons and 16 s
+for six on this machine against under a second greedy, which
+is why refinement is opt-in and the default stays greedy.
+The limits are the advisor's usual ones: the ellipse is the
+log-distance model's, the candidate grid is 2 m, and the
+refinement is a local search — no single move improves the
+result, which is not a promise that no layout beats it.
