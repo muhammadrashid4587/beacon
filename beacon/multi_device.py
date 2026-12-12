@@ -54,6 +54,7 @@ another's window.
 
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -913,8 +914,10 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     if args.sigma_rssi <= 0:
         parser.error("--sigma-rssi must be positive")
     if (args.smoothing_noise_m is not None
-            and args.smoothing_noise_m <= 0):
-        parser.error("--smoothing-noise-m must be positive")
+            and (not math.isfinite(args.smoothing_noise_m)
+                 or args.smoothing_noise_m <= 0)):
+        parser.error(
+            "--smoothing-noise-m must be positive and finite")
     if args.forecast_window_hours <= 0:
         parser.error("--forecast-window-hours must be positive")
     if args.drain_rate < 0:

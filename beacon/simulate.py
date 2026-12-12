@@ -16,6 +16,17 @@ from .beacon import Beacon
 from .rssi import distance_to_rssi
 
 
+def _check_noise_db(noise_db: float) -> None:
+    """Reject a noise sigma no walk can be simulated at.
+
+    Zero is a real (noiseless) walk; a negative sigma is not --
+    ``random.gauss`` would silently mirror it -- and inf/nan
+    would poison every reading with nan instead of failing.
+    """
+    if not math.isfinite(noise_db) or noise_db < 0:
+        raise ValueError("noise_db must be finite and non-negative")
+
+
 def _battery_for(batteries: BatteryModel | dict[str, BatteryModel] | None,
                  beacon_id: str) -> BatteryModel | None:
     """The battery model for one beacon, or None.
@@ -49,8 +60,10 @@ def simulate_walk(path: list[tuple[float, float]], beacons: list[Beacon],
     much simulated time passes per step (1 s by default), which
     is what the drain runs against — a walk of 40 steps at the
     default is 40 seconds of battery, so a fast drain rate is
-    needed to see a beacon die on one walk.
+    needed to see a beacon die on one walk. Raises ValueError
+    for a ``noise_db`` that is negative or non-finite.
     """
+    _check_noise_db(noise_db)
     if step_seconds <= 0:
         raise ValueError("step_seconds must be positive")
     rng = random.Random(seed)
@@ -110,8 +123,11 @@ def simulate_multifloor_walk(path: list[tuple[float, float, int]],
     degrades as its battery drains — weaker and noisier, and
     silent once its level reaches the model's cutoff — exactly
     as in ``simulate_walk``. ``step_seconds`` is how much
-    simulated time passes per step (1 s by default).
+    simulated time passes per step (1 s by default). Raises
+    ValueError for a ``noise_db`` that is negative or
+    non-finite.
     """
+    _check_noise_db(noise_db)
     if step_seconds <= 0:
         raise ValueError("step_seconds must be positive")
     rng = random.Random(seed)

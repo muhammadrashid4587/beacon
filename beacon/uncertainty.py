@@ -181,14 +181,18 @@ def estimate_uncertainty(beacons: list[tuple[float, float]],
     standard deviation in dB (default 2.0, matching the simulator's
     default noise). Raises ValueError for fewer than three beacons
     or for a geometry whose covariance is singular (collinear
-    beacons, or the estimate sitting exactly on a beacon).
+    beacons, or the estimate sitting exactly on a beacon), or
+    for a ``sigma_rssi_db`` that is not positive and finite --
+    checked up front, so a bad sigma is not misreported as a
+    degenerate geometry (inf/nan used to read that way).
     """
     if len(beacons) != len(distances):
         raise ValueError("beacons and distances must have the same length")
     if len(beacons) < 3:
         raise ValueError("uncertainty needs at least 3 beacons")
-    if sigma_rssi_db <= 0:
-        raise ValueError("sigma_rssi_db must be positive")
+    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite")
     exponents = (path_loss_exponents if path_loss_exponents is not None
                  else [2.0] * len(beacons))
     if len(exponents) != len(beacons):

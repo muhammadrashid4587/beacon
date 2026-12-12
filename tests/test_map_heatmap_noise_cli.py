@@ -91,14 +91,18 @@ class TestMapHeatmapNoiseCli(unittest.TestCase):
                                   "positive and finite", err)
                     self.assertNotIn("<svg", out)
 
-    def test_noise_without_heatmap_is_unused(self):
+    def test_noise_without_heatmap_is_rejected(self):
         # The per-point ellipses come from the export, so the
-        # assumed noise only matters with the heatmap on.
-        code, out, _ = _run(["--map-overlay", TRACK,
-                             "--noise", "nan"])
-        self.assertEqual(code, 0)
-        self.assertIn("<svg", out)
-        self.assertNotIn("Coverage heatmap:", out)
+        # assumed noise only matters with the heatmap on; since
+        # v0.125.0 a non-default value there is rejected
+        # instead of silently ignored (it used to render the
+        # identical SVG at every sigma, nan included).
+        code, out, err = _run(["--map-overlay", TRACK,
+                               "--noise", "nan"])
+        self.assertEqual(code, 2)
+        self.assertIn("--noise does not affect --map-overlay",
+                      err)
+        self.assertNotIn("<svg", out)
 
     def test_library_rejects_bad_sigma_and_records_it(self):
         for sigma in (0.0, -1.0, float("inf"), float("nan")):

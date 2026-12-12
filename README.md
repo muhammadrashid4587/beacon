@@ -307,6 +307,23 @@ python3 -m beacon.tracking --demo   # live tracking on a simulated walk
 
 The CLI uses the Kalman filter by default; pass
 `--filter moving_average` to compare against the old default.
+`--noise` is the simulated RSSI noise (default 2.0 dB, 0 for a
+noiseless walk; a negative or non-finite sigma exits 2): since
+v0.125.0 it also scores the per-step ellipses behind the
+smoothed summary, which were always scored at 2 dB before —
+measured on the seed-7 demo, the smoothed mean error moves
+0.60 → 0.53 m at 0.5 dB, stays 0.83 m at 1 dB and 1.29 m at
+the 2 dB default, and cuts 2.88 → 2.66 m at 4 dB (worst
+6.91 → 5.63 m), because the smoother now trusts each step as
+much as the walk's own noise earned. Every `--noise` surface
+is audited as of v0.125.0: the walk paths simulate at it, the
+ellipse paths (`--placement`, `--validate-layout`,
+`--map-heatmap`) assume it, and where it cannot affect the
+output — `--deployment-plan`, `--replacement-schedule`, and
+`--map-overlay` without `--map-heatmap` — a non-default value
+is rejected (exit 2) instead of silently ignored, as it was
+before (`0`, `1`, `4`, `-1`, `inf` and `nan` all printed the
+identical output there).
 
 Use it as a library:
 
@@ -796,7 +813,10 @@ starts lying well before it disappears. With measured levels
 `degrading`), and the ward drops below three lit beacons at 7.0
 hours, when C goes dark — four hours of warning between the
 first beacon dying and triangulation failing. A drain rate of
-zero reports every horizon as `never`.
+zero reports every horizon as `never`. The forecast has no
+simulated readings in it, so `--noise` cannot affect it: a
+non-default value is rejected since v0.125.0 instead of
+silently ignored.
 
 ## Battery-swap replacement schedule
 
@@ -855,7 +875,9 @@ A in 11.3 hours — all on the 2 dB noise milestone except D —
 and the ward deadline is 7.0 hours, so the C swap at 1.3 hours
 is the one that keeps the ward triangulating. A 24-hour lead
 puts every fresh beacon's swap at now, which is the honest
-answer when the cells should already have been ordered.
+answer when the cells should already have been ordered. Like
+the planner it is built on, the schedule rejects a
+non-default `--noise` (v0.125.0) rather than ignoring it.
 
 ## Planner-aware ward-map overlay
 
@@ -2019,8 +2041,11 @@ thinnest. The legend prints the noise and
 heatmap keeps its assumption. A noise that is not positive
 and finite is rejected (exit 2) instead of shading a ward of
 degenerate cells, which is what the library reported before.
-Without `--map-heatmap` the noise is unused — the per-point
-ellipses come from the export — so it does not error there.
+Without `--map-heatmap` the noise has nothing to act on — the
+per-point ellipses come from the export — so since v0.125.0 a
+non-default `--noise` there is rejected (exit 2, suggesting
+`--map-heatmap`) instead of rendering the identical SVG at
+every sigma, `nan` included, as it did before.
 
 ## Live track replay
 
@@ -2668,7 +2693,21 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   instead of mirroring (`-1`) or reading all-`healthy` over nan
   residuals (`inf`/`nan`); on two loops, seeds 1–20, the slow
   sag reads `battery-sag` 20/20 at 0 dB, 7/20 at 1 dB, 3/20 at
-  2 dB and 1/20 at 4 dB.
+  2 dB and 1/20 at 4 dB. The remaining `--noise` surfaces were
+  audited in v0.125.0: the default walk's smoothed summary is
+  now scored at the walk's own sigma (smoothed mean 2.88 →
+  2.66 m at 4 dB, the 2 dB default untouched at 1.29 m) and a
+  bad sigma there exits 2 instead of mirroring or crashing;
+  `--deployment-plan`, `--replacement-schedule` and
+  `--map-overlay` without `--map-heatmap`, where the knob
+  cannot affect the output, reject a non-default value
+  instead of ignoring it; and the library entry points reject
+  bad sigmas of their own (`simulate_walk` /
+  `simulate_multifloor_walk` mirrored a negative `noise_db`
+  and poisoned every reading at `inf`/`nan`,
+  `estimate_uncertainty` misreported `inf`/`nan` as a
+  degenerate geometry, and `--smoothing-noise-m inf` smoothed
+  the demo track to nan).
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`

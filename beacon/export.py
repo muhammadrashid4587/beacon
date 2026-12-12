@@ -362,12 +362,16 @@ def _smooth_series(
     instead: 1.0 reproduces the pre-0.54.0 numbers exactly and
     2.0 the v0.54.0/v0.55.0 calibrated ones. The parameter is
     ignored by the moving-average method, which has no noise
-    model. Raises ValueError on a non-positive scalar noise
-    for the ``"rts"`` method.
+    model. Raises ValueError on a scalar noise that is not
+    positive and finite for the ``"rts"`` method -- inf/nan
+    used to smooth every position to nan instead of failing.
     """
     if method == "rts":
-        if measurement_noise_m is not None and measurement_noise_m <= 0.0:
-            raise ValueError("measurement_noise_m must be positive")
+        if (measurement_noise_m is not None
+                and (not math.isfinite(measurement_noise_m)
+                     or measurement_noise_m <= 0.0)):
+            raise ValueError(
+                "measurement_noise_m must be positive and finite")
         kalman = KalmanFilter(
             measurement_noise=(measurement_noise_m ** 2
                                if measurement_noise_m is not None
@@ -452,8 +456,9 @@ def smooth_track_rows(rows: list[dict], method: str = "rts",
 
     Raises ValueError on an empty row list — with no located
     steps there is nothing to smooth — on an unknown method, on
-    a moving-average window below 1, or on a non-positive
-    ``measurement_noise_m`` for the ``"rts"`` method.
+    a moving-average window below 1, or on a
+    ``measurement_noise_m`` that is not positive and finite
+    for the ``"rts"`` method.
     """
     if not rows:
         raise ValueError("cannot smooth an empty track")

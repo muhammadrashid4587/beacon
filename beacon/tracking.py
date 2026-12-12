@@ -1870,8 +1870,10 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     if args.sigma_rssi <= 0:
         parser.error("--sigma-rssi must be positive")
     if (args.smoothing_noise_m is not None
-            and args.smoothing_noise_m <= 0):
-        parser.error("--smoothing-noise-m must be positive")
+            and (not math.isfinite(args.smoothing_noise_m)
+                 or args.smoothing_noise_m <= 0)):
+        parser.error(
+            "--smoothing-noise-m must be positive and finite")
     if args.battery_drain_per_hour < 0:
         parser.error("--battery-drain-per-hour must not be negative")
     if args.forecast_window_hours <= 0:

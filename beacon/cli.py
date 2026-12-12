@@ -99,6 +99,33 @@ def default_multifloor_beacons() -> list[Beacon]:
     ]
 
 
+def _reject_unused_noise(args: argparse.Namespace,
+                         mode: str) -> bool:
+    """True (after printing why) when --noise cannot affect mode.
+
+    The deployment forecast and the swap schedule are the
+    battery model's algebra -- no simulated readings, no
+    ellipse -- and the map overlay's per-point ellipses come
+    from the export, so on those surfaces a non-default
+    ``--noise`` used to be silently ignored: ``0``, ``1``,
+    ``4``, ``-1``, ``inf`` and ``nan`` all printed the
+    identical output, exit 0 (v0.125.0 audit, closing the
+    surfaces v0.121.0-v0.124.0 left). Rejecting it is the
+    honest option -- there is no sigma to wire it to -- the
+    same flag gating the CLI already applies to e.g.
+    ``--fingerprint-k`` without ``--fingerprint``. The default
+    2.0 (typed or not) stays accepted: it asks for nothing
+    the surface does not already assume.
+    """
+    if args.noise == 2.0:
+        return False
+    print(f"--noise does not affect {mode}; drop it"
+          + (" or add --map-heatmap"
+             if mode == "--map-overlay" else ""),
+          file=sys.stderr)
+    return True
+
+
 def _parse_move_beacon(spec: str) -> tuple[str, float, float]:
     """Parse a --move-beacon ID:DX,DY spec, or raise ValueError."""
     beacon_id, displacement = spec.split(":", 1)
@@ -332,8 +359,12 @@ def run_deployment_plan(args: argparse.Namespace) -> int:
     table prints the hours until each one goes dark, until its RSSI
     loss crosses 3 dB, and until its extra noise crosses 2 dB —
     plus when the ward drops below three lit beacons and can no
-    longer triangulate at all.
+    longer triangulate at all. ``--noise`` cannot affect a
+    forecast with no simulated readings in it, so a
+    non-default value is rejected instead of ignored.
     """
+    if _reject_unused_noise(args, "--deployment-plan"):
+        return 2
     try:
         plan = _deployment_plan(args)
     except ValueError as exc:
@@ -369,8 +400,12 @@ def run_replacement_schedule(args: argparse.Namespace) -> int:
     ordered ahead of the failure. The swap-by time is printed as
     hours from now and as a clock time, soonest first, with the
     ward's hard deadline — when it drops below three lit beacons
-    — at the bottom.
+    — at the bottom. ``--noise`` cannot affect it (see
+    ``run_deployment_plan``), so a non-default value is
+    rejected instead of ignored.
     """
+    if _reject_unused_noise(args, "--replacement-schedule"):
+        return 2
     try:
         plan = _deployment_plan(args)
         schedule = replacement_schedule(
@@ -568,7 +603,12 @@ def main(argv=None) -> int:
     parser.add_argument("--steps", type=int, default=10,
                         help="steps per side of the rectangular walk")
     parser.add_argument("--noise", type=float, default=2.0,
-                        help="RSSI noise stddev in dB")
+                        help="RSSI noise stddev in dB (simulated "
+                        "on the walk paths, assumed on the "
+                        "ellipse paths; rejected where it "
+                        "cannot affect the output, e.g. "
+                        "--deployment-plan or --map-overlay "
+                        "without --map-heatmap)")
     parser.add_argument("--seed", type=int, default=7,
                         help="random seed (omit for a fresh run)")
     parser.add_argument("--filter", choices=("kalman", "moving_average"),
@@ -731,14 +771,18 @@ def main(argv=None) -> int:
                         "simulating a walk — hours until dark, "
                         "until 3 dB of RSSI loss, and until 2 dB of "
                         "extra noise, plus when the ward drops "
-                        "below three lit beacons")
+                        "below three lit beacons; --noise does "
+                        "not affect the forecast and a "
+                        "non-default value is rejected")
     parser.add_argument("--replacement-schedule", action="store_true",
                         help="print the battery-swap work order for "
                         "the default ward instead of simulating a "
                         "walk — each beacon's swap-by time, soonest "
                         "first, with the forecast milestone that "
                         "drives it; uses --battery-levels, "
-                        "--drain-rate and --swap-lead-hours")
+                        "--drain-rate and --swap-lead-hours; "
+                        "--noise does not affect the schedule "
+                        "and a non-default value is rejected")
     parser.add_argument("--swap-lead-hours", type=float, default=0.0,
                         help="with --replacement-schedule, pull every "
                         "swap earlier by this many hours so the "
@@ -812,8 +856,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if (args.smoothing_noise_m is not None
-            and args.smoothing_noise_m <= 0):
-        parser.error("--smoothing-noise-m must be positive")
+            and (not math.isfinite(args.smoothing_noise_m)
+                 or args.smoothing_noise_m <= 0)):
+        parser.error(
+            "--smoothing-noise-m must be positive and finite")
 
     if args.fingerprint:
         return run_fingerprint(args)
@@ -899,7 +945,13 @@ def main(argv=None) -> int:
         # the noise is unused — the per-point ellipses come from
         # the export — so a bad noise only errors with the
         # heatmap on, where coverage_heatmap rejects it up front
-        # instead of shading a ward of degenerate cells.
+        # instead of shading a ward of degenerate cells. Without
+        # the heatmap a non-default --noise is rejected outright
+        # (v0.125.0): it used to render the identical SVG at
+        # every sigma, nan included, exit 0.
+        if not args.map_heatmap and _reject_unused_noise(
+                args, "--map-overlay"):
+            return 2
         try:
             if args.map_replay:
                 svg = render_track_replay(
@@ -931,6 +983,26 @@ def main(argv=None) -> int:
             sys.stdout.write(svg)
         return 0
 
+    # The default walk always honoured --noise for the readings
+    # but mishandled the rest before v0.125.0: a bad sigma
+    # mirrored (-1) or crashed with a traceback after the table
+    # header (inf/nan, exit 1), and the per-step ellipses behind
+    # the smoothed summary were always scored at the library's
+    # 2 dB default, whatever walk was simulated -- so at
+    # --noise 4 the smoother trusted each step as if the ward
+    # were half as noisy as it was. Zero stays legal (a
+    # noiseless walk); its ellipse is undefined, so those steps
+    # carry none and the smoother falls back to its measured
+    # scalar, exactly as a degenerate step already did.
+    # Measured (seed 7, 40 steps): wiring the sigma moves the
+    # smoothed mean error 0.60 -> 0.53 m at 0.5 dB, leaves 1 dB
+    # at 0.83 m and the 2 dB default untouched at 1.29 m, and
+    # cuts 4 dB from 2.88 to 2.66 m (worst 6.91 -> 5.63 m);
+    # the noiseless walk reads 0.52 m against 0.51 m before.
+    if not math.isfinite(args.noise) or args.noise < 0:
+        print("--noise must be finite and non-negative",
+              file=sys.stderr)
+        return 2
     path = rectangular_walk(WARD_WIDTH_M, WARD_HEIGHT_M, args.steps)
     steps = simulate_walk(path, default_beacons(), noise_db=args.noise,
                           seed=args.seed)
@@ -950,11 +1022,14 @@ def main(argv=None) -> int:
         # summary would fall back to one scalar noise for the
         # whole walk. A step whose geometry is degenerate still
         # has a valid filtered position, it just has no ellipse.
-        try:
-            _, _, uncertainty = engine.estimate_with_uncertainty(
-                step["rssi"])
-        except ValueError:
+        if args.noise == 0:
             uncertainty = None
+        else:
+            try:
+                _, _, uncertainty = engine.estimate_with_uncertainty(
+                    step["rssi"], sigma_rssi_db=args.noise)
+            except ValueError:
+                uncertainty = None
         uncertainties.append(uncertainty)
         err = math.hypot(est[0] - true[0], est[1] - true[1])
         errors.append(err)
