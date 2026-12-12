@@ -1616,18 +1616,29 @@ greedy; 2.95 m / 3.84 m worst + refine, at about 16 s of
 relocation scans against under a second greedy), so adding
 beacons remains the stronger lever — rearranging four is now
 at least possible. The knobs are on the CLI too (v0.118.0),
-for the default ward:
+and the room size joined them in v0.119.0 — each dimension
+defaults independently to the ward's, so `--room-width 10`
+alone advises for a 10 x 12 m room:
 
 ```bash
 python3 -m beacon.cli --placement
 python3 -m beacon.cli --placement --objective worst --refine
 python3 -m beacon.cli --placement --placement-beacons 6
+python3 -m beacon.cli --placement --room-width 10 --room-height 8
 ```
 
 It prints each advised spot plus both score measures — mean
 and worst 95% semi-major axis, with the worst point's
 coordinates — so refining the mean cannot hide its 15.41 m
-worst point behind the 3.70 m mean. Adding a beacon can only add
+worst point behind the 3.70 m mean. Room size is the dominant
+term, ahead of the objective: four beacons advise to a 2.29 m
+mean / 4.80 m worst in a 10 x 8 m room (worst + refine:
+2.20 m / 2.85 m), the default ward's 4.30 m / 11.16 m, and
+6.74 m / 37.06 m in a 30 x 20 m hall — where even six beacons
+only reach 4.38 m / 12.48 m, still over the validator's 10 m
+worst-point limit, so a hall that size needs more beacons, not
+better placement of four. A dimension that is not positive and
+finite is rejected rather than gridded forever. Adding a beacon can only add
 information to the least-squares system, so the mean uncertainty
 never gets worse as beacons are added. The advice assumes the
 log-distance model with the beacons' own exponents and the
@@ -2333,7 +2344,13 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   (3.70 m mean, 15.41 m worst).
   The knobs reached the CLI in v0.118.0 (`--placement`
   with `--objective mean|worst`, `--refine` and
-  `--placement-beacons N`, printing both score measures).
+  `--placement-beacons N`, printing both score measures),
+  and the room size in v0.119.0 (`--room-width` /
+  `--room-height`, each defaulting independently to the
+  ward's 20 m / 12 m; four beacons advise to 2.29 m mean /
+  4.80 m worst in a 10 x 8 m room against 6.74 m / 37.06 m
+  in a 30 x 20 m hall, and non-finite dimensions are
+  rejected instead of gridded forever).
 - Live tracking mode (stream RSSI readings, emit a live position
   per reading) — done: `LiveTracker` wraps the engine, merges
   partial scans across beacons, ages out readings older than

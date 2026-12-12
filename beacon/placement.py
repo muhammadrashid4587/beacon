@@ -120,12 +120,14 @@ def score_layout(beacons: list[Beacon], width: float, height: float,
     :func:`placement_uncertainty`. Points where the ellipse is
     undefined are counted in ``degenerate_points`` and left out
     of the mean and worst figures. Raises ValueError for fewer
-    than three beacons or non-positive dimensions.
+    than three beacons or non-positive or non-finite dimensions.
     """
     if len(beacons) < 3:
         raise ValueError("scoring a layout needs at least 3 beacons")
-    if width <= 0 or height <= 0:
-        raise ValueError("width and height must be positive")
+    if (not math.isfinite(width) or not math.isfinite(height)
+            or width <= 0 or height <= 0):
+        raise ValueError(
+            "width and height must be positive and finite")
     points = grid_points(width, height, test_spacing, margin)
     semi_majors: list[float] = []
     worst_point: tuple[float, float] | None = None
@@ -208,14 +210,16 @@ def advise_placement(width: float, height: float, n_beacons: int,
     improve the objective, until no single move does — because
     the greedy pass never moves a placed beacon and its first two
     placements are by spread, not by the ellipse. Raises
-    ValueError for fewer than three beacons, non-positive
-    dimensions or spacings, an unknown objective, or more beacons
+    ValueError for fewer than three beacons, non-positive or
+    non-finite dimensions, non-positive spacings, an unknown objective, or more beacons
     than candidate spots.
     """
     if n_beacons < 3:
         raise ValueError("placement needs at least 3 beacons")
-    if width <= 0 or height <= 0:
-        raise ValueError("width and height must be positive")
+    if (not math.isfinite(width) or not math.isfinite(height)
+            or width <= 0 or height <= 0):
+        raise ValueError(
+            "width and height must be positive and finite")
     if candidate_spacing <= 0 or test_spacing <= 0:
         raise ValueError("spacings must be positive")
     if objective not in ("mean", "worst"):

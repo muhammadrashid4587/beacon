@@ -25,6 +25,7 @@ Usage:
         [--swap-lead-hours 2]
     python -m beacon.cli --placement [--placement-beacons 4]
         [--objective mean|worst] [--refine]
+        [--room-width 20] [--room-height 12]
 """
 
 import argparse
@@ -366,7 +367,7 @@ def run_replacement_schedule(args: argparse.Namespace) -> int:
 
 
 def run_placement(args: argparse.Namespace) -> int:
-    """Print advised beacon spots for the default ward.
+    """Print advised beacon spots for a room (default ward).
 
     ``--objective`` picks what the greedy pass optimises (the
     mean 95% ellipse semi-major axis, or the worst test point's
@@ -376,18 +377,29 @@ def run_placement(args: argparse.Namespace) -> int:
     reports both measures, so refining the mean cannot hide
     what it does to the worst point (3.70 m mean, 15.41 m worst
     on the default ward) and worst + refine shows its trade
-    too (8.82 m worst at a 4.88 m mean).
+    too (8.82 m worst at a 4.88 m mean). ``--room-width`` and
+    ``--room-height`` size the room (the 20 x 12 m ward by
+    default); each defaults independently, so a 10 m-wide room
+    keeps the ward's 12 m height unless told otherwise. Room
+    size is the dominant term: four beacons advise to a 2.29 m
+    mean / 4.80 m worst in a 10 x 8 m room but 6.74 m / 37.06 m
+    in a 30 x 20 m hall, where four beacons simply do not cover
+    the corners — the printed worst point says so instead of
+    the mean hiding it.
     """
+    width = WARD_WIDTH_M if args.room_width is None else args.room_width
+    height = (WARD_HEIGHT_M if args.room_height is None
+              else args.room_height)
     try:
         advice = advise_placement(
-            WARD_WIDTH_M, WARD_HEIGHT_M, args.placement_beacons,
+            width, height, args.placement_beacons,
             objective=args.objective or "mean",
             refine=args.refine)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(f"placement: {len(advice.beacons)} beacons, "
-          f"{advice.width:.0f} x {advice.height:.0f} m ward, "
+          f"{advice.width:g} x {advice.height:g} m room, "
           f"objective={advice.objective}, "
           f"refined={'yes' if advice.refined else 'no'}")
     print(f"{'beacon':>6} {'x m':>6} {'y m':>6}")
@@ -578,7 +590,9 @@ def main(argv=None) -> int:
                         "(default: 0)")
     parser.add_argument("--placement", action="store_true",
                         help="advise where to mount beacons in "
-                        "the default ward instead of simulating "
+                        "a room (the default ward, or "
+                        "--room-width/--room-height) instead of "
+                        "simulating "
                         "a walk — greedy by --objective, with "
                         "single-beacon relocation refinement "
                         "under --refine")
@@ -594,6 +608,16 @@ def main(argv=None) -> int:
                         "worst alone still validates thin on "
                         "four beacons, worst with --refine does "
                         "not)")
+    parser.add_argument("--room-width", type=float, default=None,
+                        metavar="M",
+                        help="with --placement, the room width in "
+                        "metres (default: 20, the default ward; "
+                        "must be positive and finite)")
+    parser.add_argument("--room-height", type=float, default=None,
+                        metavar="M",
+                        help="with --placement, the room height "
+                        "in metres (default: 12, the default "
+                        "ward; must be positive and finite)")
     parser.add_argument("--refine", action="store_true",
                         help="with --placement, follow the greedy "
                         "pass with single-beacon relocations "
@@ -618,9 +642,12 @@ def main(argv=None) -> int:
         return run_placement(args)
 
     if (args.objective is not None or args.refine
-            or args.placement_beacons != 4):
-        parser.error("--objective, --refine and "
-                     "--placement-beacons need --placement")
+            or args.placement_beacons != 4
+            or args.room_width is not None
+            or args.room_height is not None):
+        parser.error("--objective, --refine, "
+                     "--placement-beacons, --room-width and "
+                     "--room-height need --placement")
 
     if args.deployment_plan:
         return run_deployment_plan(args)
