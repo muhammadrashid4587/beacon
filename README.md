@@ -8430,3 +8430,95 @@ reads; gating the mean leg on that verdict is a
 measurement for a later version, not a threshold to move
 here, since most moved-away fakes do not read `moved`
 (7 of 30) and the gate would leave the rest standing.
+
+## Gating the mean leg: the moved verdict ships, spread and revisit do not
+
+The v0.110.0 notes ended with the candidate fix for the
+moved-away fake: gate the confirmation's mean-residual leg
+on the evidence the `moved` verdict already reads. This
+version measured three such gates — the re-walk not reading
+`moved`, a cap on its residual spread (raw or detrended),
+and a revisit-delta requirement on the mean leg — over the
+canonical cells and the v0.110.0 geometry variants, two-loop
+dense re-walks, seeds 1-30 with seeds 31-60 held out. One
+gate ships: a re-walk that itself reads `moved` no longer
+corroborates through the mean leg, and lands inconclusive
+with the move named in the reason, however deep its mean
+sits. The sag-verdict leg and refutation are untouched, and
+the gate only ever turns a confirmation inconclusive, never
+the reverse, so zero new fakes by construction: the stopped
+and saturating-bias cells still confirm 0 of 30 in every
+variant measured, and refutations are unchanged at 29-30 of
+30.
+
+Measured behaviour (v0.111.0; confirmed of 60, seeds 1-60,
+the rest inconclusive or refuted as before):
+
+| mean-leg gate | genuine 0.60 | genuine 0.36 | fake canonical | fake offset-away | fake moved-away |
+|---|---|---|---|---|---|
+| none (v0.110.0 rule) | 26 | 50 | 21 | 36 | 60 |
+| not `moved` (ships) | 25 | 49 | 17 | 28 | 40 |
+| residual std at most 4 dB | 20 | 27 | 15 | 15 | 15 |
+| detrended std at most 3.5 dB | 22 | 28 | 16 | 32 | 46 |
+| revisit delta at most -0.5 dB | 20 | 30 | 10 | 6 | 12 |
+| revisit delta, missing passes | 24 | 41 | 19 | 26 | 43 |
+
+The moved gate is a reduction, not a fix, and the holdout
+is what makes it worth shipping. In sample it looked like
+the 1-for-1 trade v0.110.0 feared — seeds 1-30, 13 fake
+confirmations removed across the variants against 14
+genuine — but seeds 31-60 remove 22 fakes against 4
+genuine, because the moved-away fake reads `moved` on 13
+of those 30 walks against 7 in sample. Over all 60 seeds
+and five variants it removes 35 of 138 drifting-bias
+confirmations at a cost of 18 of 399 genuine; on the
+canonical loop alone, 21 to 17 fakes against 76 to 74
+genuine of 120. The coverage cells of v0.109.0 move the
+same way and no further: at stride 4 and on three loops
+the genuine cells each lose at most one confirmation of 30
+(charge 0.36: 25 to 24; charge 0.60 three-loop: 28 to 27)
+and the three-loop drifting-bias cell falls 9 to 7. The
+price is real and pinned: seed 5 of
+the charge-0.36 drain reads `moved` at a mean of -4.96 dB
+with 2.67 dB predicted, and now lands inconclusive. That
+is the right side to err on — a lost confirmation says
+walk it again, a fake one says replace a beacon that was
+only moved — but the 40 moved-away fakes that remain do
+not read `moved`, so the procedural guidance stands: a
+confirmation from a ward whose beacon may have moved is
+still no confirmation at all.
+
+The other two gates punish the genuine cell harder than
+the fake, for reasons that are structural rather than
+threshold-shaped. A dying battery is noisier than a step:
+on the mean-leg walks of seeds 1-30 the residual std
+medians 5.5 dB (charge 0.60) and 6.5 dB (charge 0.36)
+against the fake's 4.8, so any spread cap tight enough to
+matter cuts the genuine confirmations to near their
+sag-verdict floor (canonical charge 0.36: 50 to 27 of 60
+at a 4 dB cap) — the dropping-the-mean-leg trade of
+v0.110.0, arrived at through the spread. The revisit delta
+is mostly absent where it would be needed: it is None on
+48 of the 86 genuine mean-leg walks of seeds 1-30 (the
+short window matches fewer than five revisit pairs at the
+estimated positions), so requiring a delta of -0.5 dB or
+deeper costs 137 genuine confirmations across the variants
+to remove 99 fakes, while letting a missing delta pass
+leaves the canonical fake cell nearly standing (21 to 19
+of 60; seed 18's fake reads `healthy` at std 3.50 dB with
+no delta and passes every gate measured except the strict
+revisit one). Neither ships.
+
+The limits are the same shape as every version of this
+evidence. The gate reads the verdict, not the geometry: a
+beacon displaced by less, or in a direction the verdict
+reads as `noisy` or `uncertain`, still corroborates
+through the mean, which is most of the remaining fake
+cell. And a genuine drain in a ward where the beacon was
+also knocked will now stall at inconclusive until someone
+checks the position — which is the honest answer there,
+since the re-walk cannot separate the two, but it is a
+stall all the same. What is left is the same procedural
+core: same loop, comparable device, position checked
+before a confirmation is acted on, and a refutation that
+needs none of it.

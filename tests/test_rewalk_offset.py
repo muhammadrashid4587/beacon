@@ -155,13 +155,17 @@ class RewalkOffsetTest(unittest.TestCase):
 
     def test_offset_away_amplifies_the_fake_too(self):
         # The drifting-bias step on the away-shifted loop,
-        # seed 1: confirmed through the mean leg (verdict
-        # moved, mean -2.27 dB, 2.04 dB predicted) — 19 of
-        # 30 fakes confirm there against 12 on the canonical
-        # loop and 4 toward D, the same amplification the
-        # genuine cell gains, arrived at through geometry.
+        # seed 1: verdict moved, mean -2.27 dB, 2.04 dB
+        # predicted — confirmed through the mean leg when
+        # this was measured (19 of 30 fakes there against
+        # 12 on the canonical loop and 4 toward D, the same
+        # amplification the genuine cell gains, arrived at
+        # through geometry). Since v0.111.0 a moved re-walk
+        # does not corroborate through the mean leg, so
+        # this seed is inconclusive and the cell reads 16
+        # of 30; see test_rewalk_mean_gate.
         result, rewalk = outcome(1, "drift45", "offset-away")
-        self.assertEqual(result.outcome, "confirmed")
+        self.assertEqual(result.outcome, "inconclusive")
         self.assertEqual(rewalk.verdict, "moved")
         self.assertAlmostEqual(
             rewalk.mean_residual_db, -2.27, places=2)
@@ -212,12 +216,16 @@ class RewalkOffsetTest(unittest.TestCase):
 
     def test_beacon_moved_away_confirms_the_fake(self):
         # D displaced to (-3, 15), seed 1 drifting-bias
-        # step: confirmed through the mean leg (verdict
-        # moved, mean -5.31 dB) — all 30 fakes confirm, and
-        # 28 of 30 genuine. A beacon that moved away
-        # corroborates any telemetry story told about it.
+        # step: verdict moved, mean -5.31 dB — confirmed
+        # through the mean leg when this was measured (all
+        # 30 fakes, and 28 of 30 genuine: a beacon that
+        # moved away corroborates any telemetry story told
+        # about it). Since v0.111.0 the moved verdict
+        # blocks the mean leg, so this seed is inconclusive
+        # and the cell reads 23 of 30; see
+        # test_rewalk_mean_gate.
         result, rewalk = outcome(1, "drift45", "moved-away")
-        self.assertEqual(result.outcome, "confirmed")
+        self.assertEqual(result.outcome, "inconclusive")
         self.assertEqual(rewalk.verdict, "moved")
         self.assertAlmostEqual(
             rewalk.mean_residual_db, -5.31, places=2)

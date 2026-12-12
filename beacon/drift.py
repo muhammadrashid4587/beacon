@@ -668,6 +668,30 @@ REWALK_MIN_REPORT_SPAN = 40
 # cell 25 to 15, so the rule stands; guidance is
 # procedural (same loop, comparable device). See the
 # README v0.110.0 notes.
+# Mean-leg gate, measured v0.111.0 (two-loop dense
+# re-walks, seeds 1-60, canonical/offset-away/jitter/
+# moved-away/noise-4 variants): a re-walk that itself
+# reads ``moved`` no longer corroborates through the mean
+# leg — its deep mean is exactly what a displaced beacon
+# produces, so it cannot tell a drain from a move. The
+# gate only turns confirmations inconclusive, never the
+# reverse, so zero new fakes by construction (the stopped
+# and saturating-bias cells still confirm 0 of 30 in every
+# variant, refutations unchanged); measured, it removes
+# 35 of 138 drifting-bias confirmations across the five
+# variants (canonical 21 to 17 of 60, moved-away 60 to
+# 40) at a cost of 18 of 399 genuine (canonical 76 to 74
+# of 120). The spread and revisit-delta gates measured
+# alongside it were rejected: a dying battery is noisier
+# than the fake (mean-leg residual std median 5.5-6.5 dB
+# genuine against 4.8 fake, seeds 1-30), so a spread cap
+# punishes the genuine cell harder, and the revisit delta
+# is None on most genuine mean-leg walks (48 of 86, too
+# few matched pairs in the short window), so requiring
+# it costs 137 genuine confirmations to remove 99 fakes
+# — and letting None pass leaves the canonical fake cell
+# nearly standing (21 to 19). See the README v0.111.0
+# notes.
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
@@ -1672,7 +1696,14 @@ def confirm_battery_sag(first: DriftClassification,
     least the telemetry gate's 1.5 dB of further loss and the
     re-walk's RSSI corroborates it — the re-walk itself reads
     ``battery-sag``, or its mean residual sits past the sag
-    mean gate (-1.5 dB). Refuted when the re-walk's reports
+    mean gate (-1.5 dB) on a re-walk that does not itself
+    read ``moved``: a displaced beacon's deep mean is the
+    move's signature, not a drain's, so a ``moved`` re-walk
+    corroborates nothing through the mean leg and lands
+    inconclusive however deep its mean sits (measured
+    v0.111.0 — it removes a third of the moved-away fake
+    confirmations at a cost of 2 of 120 canonical genuine).
+    Refuted when the re-walk's reports
     predict under 0.5 dB of further loss and the re-walk does
     not itself read ``battery-sag``: the decline stopped,
     which a drain's cannot. Everything else is inconclusive —
@@ -1740,7 +1771,9 @@ def confirm_battery_sag(first: DriftClassification,
             "long enough to decide — walk it again, longer")
     if telemetry >= TELEMETRY_PREDICTED_LOSS_MIN_DB:
         if (rewalk.verdict == "battery-sag"
-                or rewalk.mean_residual_db <= SAG_MEAN_MAX_DB):
+                or (rewalk.verdict != "moved"
+                    and rewalk.mean_residual_db
+                    <= SAG_MEAN_MAX_DB)):
             return outcome(
                 "confirmed",
                 "re-walk reports predict "
@@ -1749,6 +1782,17 @@ def confirm_battery_sag(first: DriftClassification,
                 f"(verdict {rewalk.verdict!r}, mean residual "
                 f"{rewalk.mean_residual_db:.2f} dB): the drain "
                 "is still draining")
+        if (rewalk.verdict == "moved"
+                and rewalk.mean_residual_db <= SAG_MEAN_MAX_DB):
+            return outcome(
+                "inconclusive",
+                "re-walk reports predict "
+                f"{telemetry:.2f} dB of further loss and its "
+                f"mean residual is {rewalk.mean_residual_db:.2f} "
+                "dB, but the re-walk itself reads 'moved': a "
+                "displaced beacon reads that deep without "
+                "draining, so the mean corroborates nothing "
+                "until the beacon's position is checked")
         return outcome(
             "inconclusive",
             "re-walk reports predict "
