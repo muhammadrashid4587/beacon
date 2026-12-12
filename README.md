@@ -669,7 +669,17 @@ python3 -m beacon.cli --drift-classify --seed 7 --move-beacon D:5,-5
 
 `--drift-classify` walks the loop twice and prints each beacon's
 verdict with its mean and spread, revisit delta and pair count,
-and the reason. `--battery-degrade D` drains D at 0.3 per hour
+and the reason, under a header naming the simulated noise and
+seed. `--noise` sets that noise (default 2.0 dB; the monitor
+still expects its calibrated 2 dB, so a noisier walk reads
+`noisy`, as a ward noisier than calibration should): seed 7,
+beacon A's residual spread is 0.00 dB at `--noise 0`, 1.17 at
+1 dB, 2.35 at 2 dB and 4.69 at 4 dB. This path always honoured
+the knob, but a bad sigma was mishandled before v0.124.0:
+`--noise -1` silently mirrored to 1 dB and `inf`/`nan` printed
+all-`healthy` verdicts over nan residuals, exit 0; both now
+exit 2, while 0 stays legal — a noiseless walk, unlike the
+ellipse paths where zero noise is undefined. `--battery-degrade D` drains D at 0.3 per hour
 (120 s steps, level 1.0 down to 0.20 across the two loops, still
 heard throughout); `--move-beacon D:5,-5` simulates D displaced
 5 m east and 5 m south of its calibrated corner, at (5, 7).
@@ -2651,7 +2661,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   the residual level to have fallen across the walk, so the
   seed-11 noise fluke no longer reads as a decline), while a move
   under about 2 m is invisible at 2 dB noise and comes back
-  `healthy` or `uncertain`.
+  `healthy` or `uncertain`. The CLI's `--noise` reached the
+  drift sweep in v0.124.0 (default 2.0 dB, previously silently
+  ignored — `0`, `1`, `4`, `inf` and `nan` all printed the 2 dB
+  table) and a bad sigma on `--drift-classify` now exits 2
+  instead of mirroring (`-1`) or reading all-`healthy` over nan
+  residuals (`inf`/`nan`); on two loops, seeds 1–20, the slow
+  sag reads `battery-sag` 20/20 at 0 dB, 7/20 at 1 dB, 3/20 at
+  2 dB and 1/20 at 4 dB.
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`
@@ -6973,9 +6990,29 @@ beacons, and the median restart count:
 
 ```sh
 python3 -m beacon.cli --drift-sweep
+python3 -m beacon.cli --drift-sweep --noise 4
 python3 -m beacon.cli --drift-sweep --sweep-loops 4,5 --sweep-seeds 101-200
 python3 -m beacon.cli --drift-sweep --sweep-loops 4,5 --sweep-scenarios slow-sag-0.12 --sweep-json sweep.json
 ```
+
+The noise knob reached this harness in v0.124.0 (`--noise`,
+default 2.0 dB, the canonical sweep noise; `noise_db` on
+`build_steps` / `run_walk` / `run_drift_sweep`) — the same gap
+v0.121.0–v0.123.0 closed for `--placement`,
+`--validate-layout` and `--map-heatmap`. Before that the sweep
+hardcoded 2 dB, so `--noise 0`, `1`, `4`, `inf` and `nan` all
+printed the identical 2 dB table, exit 0. The table header and
+the `--sweep-json` output now carry the noise, a bad sigma
+exits 2, and 0 is a legal noiseless sweep. The monitor still
+expects its calibrated 2 dB, so another noise measures a ward
+noisier or quieter than calibration: measured on two loops,
+seeds 1–20, the slow sag reads `battery-sag` 20/20 at 0 dB,
+7/20 at 1 dB, 3/20 at 2 dB and 1/20 at 4 dB, a healthy D reads
+`healthy` 20, 20, 17 and 1 of 20, and the 7 m move reads
+`moved` 20/20 at 1 dB, 14/20 at 2 dB and 4/20 at 4 dB (at
+0 dB it reads `uncertain` 20/20 — the spread gates expect
+noise that is not there). Every table in this README is the
+2 dB default unless it says otherwise.
 
 The harness reproduces the v0.88.0 "after" numbers on
 one to three loops exactly — slow sag 8 (8) on two loops

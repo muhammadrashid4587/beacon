@@ -16,9 +16,11 @@ Usage:
         [--map-output map.svg]
     python -m beacon.cli --map-overlay track.json
         --map-smoothed track-smoothed.json [--map-output map.svg]
-    python -m beacon.cli --drift-classify [--seed 7]
+    python -m beacon.cli --drift-classify [--seed 7] [--noise 2.0]
         [--battery-degrade D] [--move-beacon D:5,-5]
         [--multifloor] [--loops 3]
+    python -m beacon.cli --drift-sweep [--noise 2.0]
+        [--sweep-loops 1,2,3] [--sweep-seeds 1-100]
     python -m beacon.cli --deployment-plan
         [--battery-levels A=0.9,B=0.6] [--drain-rate 0.05]
     python -m beacon.cli --replacement-schedule
@@ -128,7 +130,18 @@ def run_drift_classify(args: argparse.Namespace) -> int:
     that the short window's estimate just misses. One
     loop has no revisits, so the classifier falls back to the
     trend over the longer history and cannot rule a move out.
+    ``--noise`` is the simulated RSSI noise (default 2.0 dB; the
+    monitor still expects its calibrated 2 dB, so a noisier walk
+    reads noisy, as a ward noisier than calibration should).
+    This path always honoured it, but a bad sigma was mishandled
+    before v0.124.0: ``-1`` silently mirrored to 1 dB and
+    ``inf``/``nan`` printed all-healthy verdicts over nan
+    residuals, exit 0. Zero stays legal -- a noiseless walk.
     """
+    if not math.isfinite(args.noise) or args.noise < 0:
+        print("--noise must be finite and non-negative",
+              file=sys.stderr)
+        return 2
     loops = args.loops if args.loops is not None else 2
     if loops < 1:
         print("--loops must be at least 1", file=sys.stderr)
@@ -187,6 +200,8 @@ def run_drift_classify(args: argparse.Namespace) -> int:
     for step in steps:
         monitor.feed(step)
 
+    print(f"drift classification: noise {args.noise:g} dB, "
+          f"seed {args.seed}, {loops} loop(s)")
     print(f"{'beacon':>6} {'verdict':>11} {'mean dB':>8} {'std dB':>7} "
           f"{'revisit dB':>10} {'pairs':>5}")
     for result in monitor.classifications():
@@ -243,7 +258,13 @@ def run_drift_sweep_cli(args: argparse.Namespace) -> int:
     tallies the README's sweep tables report, so a longer walk is
     measured the same way a two- or three-loop walk was, instead
     of argued about. ``--sweep-json`` also writes the tallies as
-    JSON for the README's tables.
+    JSON for the README's tables. ``--noise`` is the simulated
+    RSSI noise (default 2.0 dB, the canonical sweep noise; the
+    monitor still expects 2 dB): before v0.124.0 this path
+    silently ignored it -- the same gap v0.121.0-v0.123.0 closed
+    for placement, validate-layout and the map heatmap -- so
+    ``--noise 0``, ``1``, ``4``, ``inf`` and ``nan`` all printed
+    the identical 2 dB table, exit 0.
     """
     try:
         loops = _parse_sweep_loops(args.sweep_loops)
@@ -252,10 +273,16 @@ def run_drift_sweep_cli(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    result = run_drift_sweep(
-        loops, seeds, scenarios,
-        telemetry=BatteryTelemetry() if args.sweep_telemetry
-        else None)
+    try:
+        result = run_drift_sweep(
+            loops, seeds, scenarios,
+            telemetry=BatteryTelemetry() if args.sweep_telemetry
+            else None,
+            noise_db=args.noise)
+    except ValueError as exc:
+        print(str(exc).replace("noise_db", "--noise"),
+              file=sys.stderr)
+        return 2
     print(format_sweep_table(result))
     if args.sweep_json is not None:
         write_sweep_json(result, args.sweep_json)
@@ -623,7 +650,10 @@ def main(argv=None) -> int:
                         "walk — battery-sag, moved, noisy, "
                         "uncertain or healthy (the second loop is "
                         "what separates a sag from a move: the same "
-                        "spot, read again later)")
+                        "spot, read again later); --noise sets "
+                        "the simulated RSSI noise (default: "
+                        "2.0 dB; 0 is a noiseless walk, a bad "
+                        "sigma exits 2)")
     parser.add_argument("--multifloor", action="store_true",
                         help="with --drift-classify, walk the "
                         "two-floor ward twice (each floor's loop "
@@ -652,7 +682,10 @@ def main(argv=None) -> int:
                         "scenario in --sweep-scenarios on every loop "
                         "count in --sweep-loops over the seeds in "
                         "--sweep-seeds, and print the verdict "
-                        "tallies the README's sweep tables report")
+                        "tallies the README's sweep tables report; "
+                        "--noise sets the simulated RSSI noise "
+                        "(default: 2.0 dB, the canonical sweep "
+                        "noise)")
     parser.add_argument("--sweep-loops", default="1,2,3,4,5",
                         metavar="N,...",
                         help="with --drift-sweep, the loop counts to "

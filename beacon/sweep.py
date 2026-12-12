@@ -7,7 +7,9 @@ same six scenarios and the same LiveTracker path the README's
 sweep tables report, extended to any loop count, so a longer walk
 can be measured the same way a two- or three-loop walk was.
 
-Scenarios (beacon D, 2 dB RSSI noise, 120 s steps):
+Scenarios (beacon D, 2 dB RSSI noise by default -- ``noise_db``
+on ``build_steps`` / ``run_walk`` / ``run_drift_sweep``, the CLI's
+``--noise`` -- 120 s steps):
 
 - ``slow-sag``: D drains at 0.3 per hour — the genuine slow sag.
   Note it does not survive a long walk: the level hits the 0.05
@@ -118,12 +120,31 @@ def walk_path(loops: int) -> list[tuple[float, float]]:
     return path
 
 
-def build_steps(seed: int, loops: int, scenario: str) -> list[dict]:
+def _check_noise_db(noise_db: float) -> None:
+    """Reject a noise sigma no walk can be simulated at.
+
+    Zero is a real (noiseless) walk; a negative sigma is not --
+    ``random.gauss`` silently mirrors it -- and inf/nan poison
+    every residual, which the classifier then read as healthy.
+    """
+    if not math.isfinite(noise_db) or noise_db < 0:
+        raise ValueError("noise_db must be finite and non-negative")
+
+
+def build_steps(seed: int, loops: int, scenario: str,
+                noise_db: float = NOISE_DB) -> list[dict]:
     """Simulate one walk for ``scenario``.
 
     Returns the steps ``LiveTracker`` consumes. ``scenario`` must
-    be one of :data:`ALL_SCENARIOS`.
+    be one of :data:`ALL_SCENARIOS`. ``noise_db`` is the simulated
+    RSSI noise (default 2.0 dB, the canonical sweep noise); the
+    drift monitor still expects its calibrated 2 dB, so a sweep
+    at another noise measures a ward noisier (or quieter) than
+    the classifier was calibrated for. Before v0.124.0 the CLI's
+    ``--noise`` never reached this harness, so every sweep ran
+    at 2 dB whatever was asked for.
     """
+    _check_noise_db(noise_db)
     if scenario not in ALL_SCENARIOS:
         raise ValueError(f"unknown scenario: {scenario!r}")
     beacons = default_beacons()
@@ -142,7 +163,7 @@ def build_steps(seed: int, loops: int, scenario: str) -> list[dict]:
             for b in beacons
         ]
     steps = simulate_walk(walk_path(loops), sim_beacons,
-                          noise_db=NOISE_DB, seed=seed,
+                          noise_db=noise_db, seed=seed,
                           batteries=batteries,
                           step_seconds=STEP_SECONDS)
     if scenario == "quiet":
@@ -218,9 +239,10 @@ def build_telemetry(seed: int, loops: int, scenario: str,
 
 
 def run_walk(seed: int, loops: int, scenario: str,
-             telemetry: BatteryTelemetry | None = None) -> WalkResult:
+             telemetry: BatteryTelemetry | None = None,
+             noise_db: float = NOISE_DB) -> WalkResult:
     """Run one walk through the live tracker and classify it."""
-    steps = build_steps(seed, loops, scenario)
+    steps = build_steps(seed, loops, scenario, noise_db=noise_db)
     reports = (build_telemetry(seed, loops, scenario, telemetry)
                if telemetry is not None else [None] * len(steps))
     beacons = default_beacons()
@@ -277,9 +299,14 @@ class SweepCell:
 
 @dataclass
 class SweepResult:
-    """Every cell of a sweep: scenarios x loop counts x seed range."""
+    """Every cell of a sweep: scenarios x loop counts x seed range.
+
+    ``noise_db`` is the simulated RSSI noise the cells were run
+    at, so a quoted tally carries its assumption.
+    """
 
     cells: list[SweepCell] = field(default_factory=list)
+    noise_db: float = NOISE_DB
 
     def cell(self, scenario: str, loops: int) -> SweepCell:
         """The cell for one scenario on one loop count."""
@@ -290,12 +317,14 @@ class SweepResult:
 
     def to_dict(self) -> dict:
         """JSON-friendly form of the whole sweep."""
-        return {"cells": [cell.to_dict() for cell in self.cells]}
+        return {"noise_db": self.noise_db,
+                "cells": [cell.to_dict() for cell in self.cells]}
 
 
 def run_drift_sweep(loops_list: list[int], seeds: range,
                     scenarios: tuple[str, ...] = CANONICAL_SCENARIOS,
-                    telemetry: BatteryTelemetry | None = None
+                    telemetry: BatteryTelemetry | None = None,
+                    noise_db: float = NOISE_DB
                     ) -> SweepResult:
     """Run every scenario on every loop count over ``seeds``.
 
@@ -305,6 +334,7 @@ def run_drift_sweep(loops_list: list[int], seeds: range,
     on (the fake-sag cost — those beacons are healthy in every
     scenario), and the median restart count.
     """
+    _check_noise_db(noise_db)
     for scenario in scenarios:
         if scenario not in ALL_SCENARIOS:
             raise ValueError(f"unknown scenario: {scenario!r}")
@@ -314,7 +344,7 @@ def run_drift_sweep(loops_list: list[int], seeds: range,
     seed_list = list(seeds)
     if not seed_list:
         raise ValueError("no seeds in range")
-    result = SweepResult()
+    result = SweepResult(noise_db=noise_db)
     for scenario in scenarios:
         for loops in loops_list:
             verdicts: dict[str, int] = {}
@@ -322,7 +352,8 @@ def run_drift_sweep(loops_list: list[int], seeds: range,
             fake_sags: dict[str, int] = {}
             restart_counts: list[int] = []
             for seed in seed_list:
-                walk = run_walk(seed, loops, scenario, telemetry=telemetry)
+                walk = run_walk(seed, loops, scenario, telemetry=telemetry,
+                                noise_db=noise_db)
                 verdicts[walk.verdict_d] = \
                     verdicts.get(walk.verdict_d, 0) + 1
                 if TARGET_BEACON in walk.alarming:
@@ -348,6 +379,7 @@ def run_drift_sweep(loops_list: list[int], seeds: range,
 def format_sweep_table(result: SweepResult) -> str:
     """One line per cell: the verdict tally a README table reads."""
     lines = [
+        f"noise {result.noise_db:g} dB",
         f"{'scenario':<14} {'loops':>5}  {'D verdicts':<42} "
         f"{'D alarm':>7}  {'fake sag':<12} {'restarts':>8}",
     ]
