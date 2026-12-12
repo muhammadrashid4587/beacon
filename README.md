@@ -1983,6 +1983,7 @@ The CLI renders it directly:
 
 ```sh
 python3 -m beacon.cli --map-overlay ward-a-track.json --map-output ward-a-track.svg --map-heatmap
+python3 -m beacon.cli --map-overlay ward-a-track.json --map-heatmap --noise 4
 ```
 
 Measured behaviour: on the default four-corner layout the
@@ -1992,6 +1993,24 @@ ward thinly everywhere, which is exactly what the placement
 advisor's advised layout (mean 4.30 m) improves on. The heatmap
 is a layout verdict, not a track verdict: it depends only on
 the beacons, so it is the same for every track on that ward.
+
+The noise knob reached this path in v0.123.0 (`--noise`,
+default 2.0 dB) — the same gap v0.121.0 closed for
+`--placement` and v0.122.0 for `--validate-layout`. Before
+that `--map-heatmap` silently ignored it on the overlay and
+the replay alike: `--noise 1` and `--noise 4` rendered the
+identical 2 dB heatmap and `nan` exited 0. The cells scale
+linearly with the noise and the worst cell does not move —
+mean / worst 3.13 / 3.89 m at 1 dB, 6.26 / 7.78 m at 2 dB,
+12.53 / 15.56 m at 4 dB, worst at (9, 1) m throughout — so
+the knob changes what the layout promises, not where it is
+thinnest. The legend prints the noise and
+`HeatmapSummary.sigma_rssi_db` carries it, so a quoted
+heatmap keeps its assumption. A noise that is not positive
+and finite is rejected (exit 2) instead of shading a ward of
+degenerate cells, which is what the library reported before.
+Without `--map-heatmap` the noise is unused — the per-point
+ellipses come from the export — so it does not error there.
 
 ## Live track replay
 
@@ -2520,7 +2539,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   the default four-corner layout the heatmap is 60 cells with a
   mean semi-major axis of 6.26 m and a worst cell of 7.78 m at
   (9, 1) m — the corners cover the ward thinly everywhere, which
-  the advised layout (mean 4.30 m) improves on.
+  the advised layout (mean 4.30 m) improves on. The CLI's
+  `--noise` reached this path in v0.123.0 (default 2.0 dB,
+  previously silently ignored on the overlay and the replay,
+  `nan` included): the cells scale linearly (3.13 / 3.89 m
+  mean / worst at 1 dB, 12.53 / 15.56 m at 4 dB, worst cell
+  (9, 1) m throughout), a bad noise exits 2 instead of reading
+  as degenerate geometry, and `HeatmapSummary.sigma_rssi_db`
+  carries the assumption.
 - Live-track replay animation (replay an exported live track
   as an animated sequence) — done: `render_track_replay`
   renders an exported track as a self-contained animated SVG —

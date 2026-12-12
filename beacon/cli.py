@@ -6,6 +6,7 @@ each corner, and a device walking a rectangular loop inside it.
 Usage:
     python -m beacon.cli [--steps 40] [--noise 2.0] [--seed 7]
     python -m beacon.cli --map-overlay track.json [--map-output map.svg]
+        [--map-heatmap] [--noise 2.0]
     python -m beacon.cli --map-overlay track.json --map-replay
         [--map-output replay.svg] [--replay-step-seconds 0.5]
     python -m beacon.cli --map-overlay track.json --map-planner
@@ -566,9 +567,11 @@ def main(argv=None) -> int:
                         help="floor to plot on the overlay (default: "
                         "the track's most common floor)")
     parser.add_argument("--map-heatmap", action="store_true",
-                        help="shade the overlay with a per-cell "
-                        "coverage heatmap (positioning quality from "
-                        "the beacon layout)")
+                        help="shade the overlay (or the replay) with "
+                        "a per-cell coverage heatmap (positioning "
+                        "quality from the beacon layout); --noise "
+                        "sets the assumed RSSI noise the cells are "
+                        "scored at (default: 2.0 dB)")
     parser.add_argument("--map-planner", action="store_true",
                         help="make the overlay planner-aware: annotate "
                         "each beacon with its forecast horizon from "
@@ -850,24 +853,44 @@ def main(argv=None) -> int:
         rows = load_track_for_overlay(args.map_overlay)
         smoothed_rows = (load_track_for_overlay(args.map_smoothed)
                          if args.map_smoothed is not None else None)
-        if args.map_replay:
-            svg = render_track_replay(
-                rows, default_beacons(),
-                width_m=WARD_WIDTH_M, height_m=WARD_HEIGHT_M,
-                floor=args.map_floor, heatmap=args.map_heatmap,
-                seconds_per_step=args.replay_step_seconds,
-                drift=args.map_drift, forecast=args.map_forecast,
-                smoothed_rows=smoothed_rows)
-        else:
-            svg = render_map_overlay(rows, default_beacons(),
-                                     width_m=WARD_WIDTH_M,
-                                     height_m=WARD_HEIGHT_M,
-                                     floor=args.map_floor,
-                                     heatmap=args.map_heatmap,
-                                     plan=plan,
-                                     planner=args.map_planner,
-                                     drift=args.map_drift,
-                                     smoothed_rows=smoothed_rows)
+        # --noise is the heatmap's assumed RSSI noise (default
+        # 2.0 dB, the library default): before v0.123.0 this path
+        # silently ignored it — the same gap v0.121.0 closed for
+        # --placement and v0.122.0 for --validate-layout — so
+        # --noise 1 and --noise 4 rendered the identical 2 dB
+        # heatmap (mean 6.26 m, worst 7.78 m) and nan exited 0.
+        # The cells scale linearly with the noise (3.13 / 3.89 m
+        # at 1 dB, 12.53 / 15.56 m at 4 dB, worst cell (9, 1) m
+        # throughout) and the legend prints it, so a quoted
+        # heatmap carries its assumption. Without --map-heatmap
+        # the noise is unused — the per-point ellipses come from
+        # the export — so a bad noise only errors with the
+        # heatmap on, where coverage_heatmap rejects it up front
+        # instead of shading a ward of degenerate cells.
+        try:
+            if args.map_replay:
+                svg = render_track_replay(
+                    rows, default_beacons(),
+                    width_m=WARD_WIDTH_M, height_m=WARD_HEIGHT_M,
+                    floor=args.map_floor, heatmap=args.map_heatmap,
+                    sigma_rssi_db=args.noise,
+                    seconds_per_step=args.replay_step_seconds,
+                    drift=args.map_drift, forecast=args.map_forecast,
+                    smoothed_rows=smoothed_rows)
+            else:
+                svg = render_map_overlay(rows, default_beacons(),
+                                         width_m=WARD_WIDTH_M,
+                                         height_m=WARD_HEIGHT_M,
+                                         floor=args.map_floor,
+                                         heatmap=args.map_heatmap,
+                                         sigma_rssi_db=args.noise,
+                                         plan=plan,
+                                         planner=args.map_planner,
+                                         drift=args.map_drift,
+                                         smoothed_rows=smoothed_rows)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         if args.map_output is not None:
             with open(args.map_output, "w", encoding="utf-8") as handle:
                 handle.write(svg)

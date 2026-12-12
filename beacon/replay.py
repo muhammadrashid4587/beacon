@@ -688,7 +688,7 @@ def render_track_replay(rows: list[dict], beacons: list[Beacon],
     if heatmap:
         cells = coverage_heatmap(beacons, width_m, height_m,
                                  heatmap_spacing, sigma_rssi_db)
-        summary = heatmap_summary(cells)
+        summary = heatmap_summary(cells, sigma_rssi_db)
         cell_px = heatmap_spacing * scale
         for cell in cells:
             if cell.semi_major is None:
@@ -1212,7 +1212,7 @@ def render_track_replay(rows: list[dict], beacons: list[Beacon],
             f" — {summary.n_cells} cells"
             + (f", {summary.degenerate_cells} degenerate"
                if summary.degenerate_cells else "")
-            + "</text>")
+            + f", noise {summary.sigma_rssi_db:g} dB</text>")
     if drift:
         # The alarm history over the whole replay, in one line
         # per device — which beacons alarmed, on which frames,

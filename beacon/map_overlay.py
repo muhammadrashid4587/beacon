@@ -140,7 +140,8 @@ class HeatmapSummary:
     defined ellipse; ``worst_point`` is where the worst axis
     occurs; ``degenerate_cells`` counts cells with no defined
     ellipse, left out of both figures; ``n_cells`` is the grid
-    size.
+    size; ``sigma_rssi_db`` is the assumed RSSI noise the cells
+    were scored at, so a quoted summary keeps its assumption.
     """
 
     mean_semi_major: float
@@ -148,6 +149,7 @@ class HeatmapSummary:
     worst_point: tuple[float, float] | None
     degenerate_cells: int
     n_cells: int
+    sigma_rssi_db: float = 2.0
 
 
 def coverage_heatmap(beacons: list[Beacon], width_m: float = 20.0,
@@ -163,9 +165,16 @@ def coverage_heatmap(beacons: list[Beacon], width_m: float = 20.0,
     uncertainty model behind the placement advisor and the
     overlay's per-point ellipses, so the heatmap and the track
     agree about where the ward is well covered and where it is
-    thin. Raises ValueError for fewer than three beacons or
-    non-positive dimensions or spacing.
+    thin. Raises ValueError for fewer than three beacons,
+    non-positive dimensions or spacing, or a
+    ``sigma_rssi_db`` that is not positive and finite — checked
+    up front, so a bad noise is not misreported as a ward of
+    degenerate cells (every cell's ellipse is undefined at zero
+    noise).
     """
+    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite")
     if len(beacons) < 3:
         raise ValueError("a coverage heatmap needs at least 3 beacons")
     if spacing <= 0:
@@ -181,13 +190,21 @@ def coverage_heatmap(beacons: list[Beacon], width_m: float = 20.0,
     return cells
 
 
-def heatmap_summary(cells: list[CoverageCell]) -> HeatmapSummary:
+def heatmap_summary(cells: list[CoverageCell],
+                    sigma_rssi_db: float = 2.0) -> HeatmapSummary:
     """Summarise a heatmap: mean and worst semi-major axis.
 
     Cells with no defined ellipse are counted in
     ``degenerate_cells`` and left out of the mean and worst.
-    Raises ValueError when no cell gave a defined ellipse.
+    ``sigma_rssi_db`` is the assumed RSSI noise the cells were
+    scored at (the same value passed to :func:`coverage_heatmap`);
+    it is carried on the summary, not re-derived from the cells.
+    Raises ValueError when no cell gave a defined ellipse, or
+    when ``sigma_rssi_db`` is not positive and finite.
     """
+    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite")
     defined = [cell for cell in cells if cell.semi_major is not None]
     if not defined:
         raise ValueError("no heatmap cell gave a defined uncertainty")
@@ -198,7 +215,7 @@ def heatmap_summary(cells: list[CoverageCell]) -> HeatmapSummary:
         worst_semi_major=worst.semi_major,
         worst_point=(worst.x, worst.y),
         degenerate_cells=len(cells) - len(defined),
-        n_cells=len(cells))
+        n_cells=len(cells), sigma_rssi_db=sigma_rssi_db)
 
 
 @dataclass(frozen=True)
@@ -741,7 +758,7 @@ def render_map_overlay(rows: list[dict], beacons: list[Beacon],
     if heatmap:
         cells = coverage_heatmap(beacons, width_m, height_m,
                                  heatmap_spacing, sigma_rssi_db)
-        summary = heatmap_summary(cells)
+        summary = heatmap_summary(cells, sigma_rssi_db)
         cell_px = heatmap_spacing * scale
         for cell in cells:
             if cell.semi_major is None:
@@ -1070,7 +1087,7 @@ def render_map_overlay(rows: list[dict], beacons: list[Beacon],
             f" — {summary.n_cells} cells"
             + (f", {summary.degenerate_cells} degenerate"
                if summary.degenerate_cells else "")
-            + "</text>")
+            + f", noise {summary.sigma_rssi_db:g} dB</text>")
     if plan is not None:
         # The forecasts are sorted soonest-dark first, so the
         # first one is the earliest dark; the ward goes below
