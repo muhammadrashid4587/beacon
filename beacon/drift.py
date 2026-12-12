@@ -692,6 +692,37 @@ REWALK_MIN_REPORT_SPAN = 40
 # — and letting None pass leaves the canonical fake cell
 # nearly standing (21 to 19). See the README v0.111.0
 # notes.
+# Distance gate, measured v0.112.0 (two-loop dense
+# re-walks, seeds 1-60, canonical/offset-away/jitter/
+# noise-4/moved-away/moved-toward variants): the mean leg
+# also stops corroborating when the re-walk's long-history
+# residual correlates with distance from the beacon's
+# calibrated position at 0.6 or more — distance then
+# explains at least a third of the residual variance,
+# which is a displaced beacon's signature (weakest near
+# its calibrated corner, recovering with distance), not a
+# drain's (a loss in dB at every distance alike). The
+# correlation is not zero on a genuine drain — the
+# reference geometry writes a position pattern into every
+# residual, so the genuine mean-leg walks median 0.36 —
+# but the drifting-bias fakes median 0.60, and the gate
+# removes 35 of their 103 confirmations across the
+# variants (moved-away 40 to 14 of 60, canonical 17 to
+# 16) at a cost of 5 of 389 genuine (canonical 74 to 73
+# of 120), holding out of sample (seeds 31-60: 13 fakes
+# removed, 3 genuine lost). Like the moved gate it only
+# turns confirmations inconclusive, so zero new fakes by
+# construction; the sag-verdict leg and refutation are
+# untouched, and a classification carrying no correlation
+# (written before v0.112.0, or too short a history to
+# measure one) passes exactly as before. The window's
+# correlation, the slope in dB per metre, the near-minus-
+# far quartile difference and the plane R^2 were measured
+# alongside and rejected: every one punishes the genuine
+# cell harder at any threshold that removes as many
+# fakes, because the short window is where the reference
+# pattern is strongest. See the README v0.112.0 notes.
+REWALK_DISTANCE_CORRELATION_MAX = 0.6
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
@@ -1410,6 +1441,39 @@ def _position_pattern_r2(entries: list[tuple[int, float, float, int, float]]
     return 1.0 - ss_res / ss_tot
 
 
+def _residual_distance_correlation(
+        entries: list[tuple[int, float, float, int, float]],
+        beacon: Beacon) -> float | None:
+    """Correlation of the residual with distance from calibration.
+
+    Over ``entries`` (the floor's long history), the Pearson
+    correlation between each reading's residual and the
+    device's estimated distance from the beacon's calibrated
+    position — None under eight readings, where a correlation
+    means nothing (the same floor the plane fit uses). A
+    beacon displaced away from the ward reads weakest near
+    its calibrated corner and recovers with distance, so its
+    residual climbs with distance and the correlation runs
+    high; a draining battery loses the same dB at every
+    distance, so its correlation is only whatever pattern
+    the reference geometry writes into the residuals. That
+    pattern is real — genuine mean-leg re-walks median 0.36
+    — which is why this is carried as evidence with a high
+    gate (see REWALK_DISTANCE_CORRELATION_MAX), not read as
+    a sign test. The distance is the in-plane distance to
+    the calibrated (x, y): the entries are the beacon's own
+    floor's readings by default, so no slab term belongs in
+    it.
+    """
+    if len(entries) < 8:
+        return None
+    distances = [math.hypot(entry[1] - beacon.x,
+                            entry[2] - beacon.y)
+                 for entry in entries]
+    residuals = [entry[4] for entry in entries]
+    return _correlation(distances, residuals)
+
+
 @dataclass(frozen=True)
 class DriftAlarm:
     """A beacon whose RSSI baseline has shifted.
@@ -1557,6 +1621,7 @@ class DriftClassification:
     battery_report_count: int | None = None
     battery_report_first_seq: int | None = None
     battery_report_last_seq: int | None = None
+    residual_distance_correlation: float | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output, the exported
@@ -1590,7 +1655,12 @@ class DriftClassification:
         / ``battery_report_last_seq`` say how many reports the
         telemetry rests on and which steps they arrived at
         (null count before v0.106.0, null sequences when no
-        report was fed)."""
+        report was fed); ``residual_distance_correlation`` is
+        the long history's residual correlated with distance
+        from the calibrated position — a displaced beacon's
+        residual recovers with distance, a drain's does not
+        (null when the history is too short to correlate, or
+        the classification was written before v0.112.0)."""
         return {
             "id": self.id,
             "floor": self.floor,
@@ -1622,6 +1692,8 @@ class DriftClassification:
                 self.battery_report_first_seq,
             "battery_report_last_seq":
                 self.battery_report_last_seq,
+            "residual_distance_correlation":
+                self.residual_distance_correlation,
         }
 
 
@@ -1703,6 +1775,17 @@ def confirm_battery_sag(first: DriftClassification,
     inconclusive however deep its mean sits (measured
     v0.111.0 — it removes a third of the moved-away fake
     confirmations at a cost of 2 of 120 canonical genuine).
+    The mean leg also needs the re-walk's residual not to
+    climb with distance from the calibrated position
+    (correlation under 0.6 over the long history): a
+    beacon displaced away reads weakest near its corner
+    and recovers with distance, while a drain loses the
+    same dB everywhere, and gating on that removes most of
+    the moved-away fakes the verdict gate left standing
+    (40 to 14 of 60) at a cost of 1 of 120 canonical
+    genuine (measured v0.112.0). A re-walk carrying no
+    correlation — an older classification, a short history
+    — is judged on the verdict and mean alone, as before.
     Refuted when the re-walk's reports
     predict under 0.5 dB of further loss and the re-walk does
     not itself read ``battery-sag``: the decline stopped,
@@ -1770,8 +1853,15 @@ def confirm_battery_sag(first: DriftClassification,
             "anything yet, so this re-walk has not watched "
             "long enough to decide — walk it again, longer")
     if telemetry >= TELEMETRY_PREDICTED_LOSS_MIN_DB:
+        distance_correlation = (
+            rewalk.residual_distance_correlation)
+        distance_pattern = (
+            distance_correlation is not None
+            and distance_correlation
+            >= REWALK_DISTANCE_CORRELATION_MAX)
         if (rewalk.verdict == "battery-sag"
                 or (rewalk.verdict != "moved"
+                    and not distance_pattern
                     and rewalk.mean_residual_db
                     <= SAG_MEAN_MAX_DB)):
             return outcome(
@@ -1793,6 +1883,21 @@ def confirm_battery_sag(first: DriftClassification,
                 "displaced beacon reads that deep without "
                 "draining, so the mean corroborates nothing "
                 "until the beacon's position is checked")
+        if (distance_pattern
+                and rewalk.mean_residual_db <= SAG_MEAN_MAX_DB):
+            return outcome(
+                "inconclusive",
+                "re-walk reports predict "
+                f"{telemetry:.2f} dB of further loss and its "
+                f"mean residual is {rewalk.mean_residual_db:.2f} "
+                "dB, but its residual climbs with distance "
+                "from the calibrated position (correlation "
+                f"{distance_correlation:.2f}): a beacon "
+                "displaced away from the ward reads weakest "
+                "near its corner and recovers with distance, "
+                "while a drain loses the same dB everywhere, "
+                "so the mean corroborates nothing until the "
+                "beacon's position is checked")
         return outcome(
             "inconclusive",
             "re-walk reports predict "
@@ -3215,6 +3320,16 @@ class DriftMonitor:
         count, first_seq, last_seq = (
             self._battery_report_span(beacon_id))
 
+        # The residual's correlation with distance from the
+        # calibrated position, over the long history — the
+        # evidence the re-walk confirmation's mean leg gates
+        # on (v0.112.0): a displaced beacon's residual
+        # recovers with distance, a drain's does not, and the
+        # long history is where the reference geometry's own
+        # pattern is weakest relative to the move's.
+        distance_correlation = _residual_distance_correlation(
+            long_window, self._beacons[beacon_id])
+
         def result(verdict: str, reason: str) -> DriftClassification:
             return DriftClassification(
                 id=beacon_id, floor=floor, verdict=verdict,
@@ -3237,7 +3352,8 @@ class DriftMonitor:
                     self.battery_telemetry_loss_db(beacon_id)),
                 battery_report_count=count,
                 battery_report_first_seq=first_seq,
-                battery_report_last_seq=last_seq)
+                battery_report_last_seq=last_seq,
+                residual_distance_correlation=distance_correlation)
 
         if samples < self._min_samples:
             # A window shorter than the minimum blocks the routes

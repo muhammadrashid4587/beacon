@@ -8522,3 +8522,97 @@ stall all the same. What is left is the same procedural
 core: same loop, comparable device, position checked
 before a confirmation is acted on, and a refutation that
 needs none of it.
+
+## The residual-vs-distance gate: most of the moved-away fake falls
+
+The v0.111.0 moved-verdict gate left 40 of 60 moved-away
+drifting-bias fakes standing — the ones whose re-walk
+verdict is `uncertain`, `noisy` or `healthy` rather than
+`moved`. This version measured the evidence underneath
+that verdict: the correlation, over the re-walk's long
+history, between the residual and the device's distance
+from the beacon's calibrated position, now carried on
+every classification as `residual_distance_correlation`.
+A beacon displaced away from the ward reads weakest near
+its calibrated corner and recovers with distance, so its
+residual climbs with distance; a draining battery loses
+the same dB at every distance, so its residual has no
+distance pattern of its own. One gate ships: a re-walk
+whose correlation reaches 0.6 — distance explaining at
+least a third of the residual variance — no longer
+corroborates through the mean leg, and lands inconclusive
+with the distance pattern named in the reason. The
+sag-verdict leg and refutation are untouched, a
+classification carrying no correlation (written before
+this version, or too short a history to measure one)
+passes exactly as before, and the gate only ever turns a
+confirmation inconclusive, never the reverse, so zero
+new fakes by construction.
+
+Measured behaviour (v0.112.0; confirmed of 60, seeds
+1-60, two-loop dense re-walks; genuine is both charges
+combined, of 120):
+
+| re-walk | genuine | drifting-bias fake |
+|---|---|---|
+| canonical | 74 to 73 | 17 to 16 |
+| loop offset away | 96 to 96 | 28 to 23 |
+| path jitter | 80 to 80 | 16 to 13 |
+| 4 dB device noise | 22 to 21 | 2 to 2 |
+| D moved away | 109 to 106 | 40 to 14 |
+| D moved toward | 8 to 8 | 0 to 0 |
+
+Across the variants the gate removes 35 of 103 fake
+confirmations at a cost of 5 of 389 genuine, and it
+holds out of sample: on seeds 31-60 it removes 13 fakes
+against 3 genuine (in sample, 22 against 2). The
+correlation is not zero on a genuine drain — the
+reference geometry writes a position pattern into every
+residual, the same pattern the detrended spread exists
+to remove, so genuine mean-leg walks median 0.36 and a
+sign test or a low threshold would punish them first —
+but the fakes median 0.60, and at 0.6 the trade is
+heavily one-sided. The price is real and pinned: seed 49
+of the charge-0.36 drain on the canonical loop reads
+`noisy` at a mean of -2.87 dB with correlation 0.61, and
+now lands inconclusive. That is the right side to err
+on, for the same reason as the moved gate — a lost
+confirmation says walk it again — and three of the five
+genuine confirmations lost are themselves moved-away
+walks, where inconclusive is the honest answer anyway.
+
+The neighbouring statistics were measured and rejected.
+The short window's correlation separates worse (at 0.55
+it removes 57 of 70 fake mean-leg confirmations but
+loses 51 of 150 genuine, because the window is where the
+reference pattern is strongest), and so do the slope in
+dB per metre (0.4 dB/m: 35 fakes, 43 genuine), the
+near-minus-far quartile difference (-6 dB: 37 fakes, 48
+genuine) and the plane fit's R^2 over the long history
+(0.25: 57 fakes, 43 genuine) — the long history's plain
+distance correlation is the only one whose genuine cost
+stays in single figures. That is the opposite of the
+v0.69.0 finding, where residual-vs-distance correlation
+was measured and rejected as the moved discriminator:
+there the beacon had moved toward the ward interior and
+read louder almost everywhere, so the correlation was
+near zero and the pattern was a localised dip. Here the
+displacement is away from the ward, the residual is a
+recovery with distance, and the correlation is exactly
+the shape of it — direction decides which statistic
+sees the move, as it decided the confirmation itself in
+v0.110.0.
+
+The limits are the same shape as every version of this
+evidence. Fourteen moved-away fakes remain, seed 3 at
+correlation 0.59 just under the gate, and the canonical
+fake cell barely moves (17 to 16): a step on the
+calibrated spot has no distance pattern to gate on, seed
+18 confirming at correlation 0.46, so this gate is for
+the displaced beacon, not the step. And a genuine drain
+in a ward where the beacon was also knocked will stall
+at inconclusive until someone checks the position. The
+procedural core stands, narrowed but not retired: same
+loop, comparable device, position checked before a
+confirmation is acted on — and a refutation that needs
+none of it.

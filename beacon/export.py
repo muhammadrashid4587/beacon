@@ -678,7 +678,12 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
     / ``battery_report_first_seq`` / ``battery_report_last_seq``
     say how many reports that prediction rests on and which
     steps they arrived at — a file written before v0.106.0
-    carries no report sequences, so they default to null.
+    carries no report sequences, so they default to null —
+    and ``residual_distance_correlation`` is the long
+    history's residual correlated with distance from the
+    calibrated position — a file written before v0.112.0
+    carries no distance evidence at all, so it defaults to
+    null there too.
     """
     if raw is None:
         return []
@@ -746,6 +751,11 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
             "battery_report_last_seq": (
                 None if c.get("battery_report_last_seq") is None
                 else int(c["battery_report_last_seq"])),
+            "residual_distance_correlation": (
+                None if c.get(
+                    "residual_distance_correlation") is None
+                else float(
+                    c["residual_distance_correlation"])),
         }
         for c in raw
     ]
