@@ -167,9 +167,15 @@ class ThirdLoopProtocolTest(unittest.TestCase):
         # offsetting the eight inconclusive fakes the third
         # loop newly confirms — which is why reading
         # everyone at three leaves the fake cell at 12 of 60
-        # while extend-only raises it to 24.
+        # while extend-only raises it to 24. Since v0.114.0
+        # the two-loop read is inconclusive already: the
+        # step's peer-excess spread is 0.92 dB, nowhere near
+        # a dying radio's, so the ratchet never gets this
+        # confirmation to keep.
         result, rewalk = outcome(5, "drift45", 2)
-        self.assertEqual(result.outcome, "confirmed")
+        self.assertEqual(result.outcome, "inconclusive")
+        self.assertAlmostEqual(
+            rewalk.peer_excess_spread_db, 0.92, places=2)
         self.assertEqual(rewalk.verdict, "battery-sag")
         result, rewalk = outcome(5, "drift45", 3)
         self.assertEqual(result.outcome, "inconclusive")
@@ -189,11 +195,15 @@ class ThirdLoopProtocolTest(unittest.TestCase):
         # is not that this stops happening but that the
         # fallbacks above happen just as often, and only a
         # protocol that re-reads its confirmations collects
-        # them.
+        # them. Since v0.114.0 this seed stays inconclusive
+        # at three loops too, its peer-excess spread 2.98 dB
+        # just under the 3.0 dB gate.
         result, rewalk = outcome(6, "drift45", 2)
         self.assertEqual(result.outcome, "inconclusive")
         result, rewalk = outcome(6, "drift45", 3)
-        self.assertEqual(result.outcome, "confirmed")
+        self.assertEqual(result.outcome, "inconclusive")
+        self.assertAlmostEqual(
+            rewalk.peer_excess_spread_db, 2.98, places=2)
         self.assertEqual(rewalk.verdict, "battery-sag")
         self.assertAlmostEqual(
             rewalk.battery_telemetry_loss_db, 3.88, places=2)

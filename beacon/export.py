@@ -683,7 +683,11 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
     history's residual correlated with distance from the
     calibrated position — a file written before v0.112.0
     carries no distance evidence at all, so it defaults to
-    null there too.
+    null there too — and ``peer_excess_spread_db`` is the
+    detrended spread's quadrature excess over the peer
+    beacons' median detrended spread — a file written
+    before v0.114.0 carries no peer evidence at all, so it
+    defaults to null there too.
     """
     if raw is None:
         return []
@@ -756,6 +760,9 @@ def _drift_classifications_from_dict(raw) -> list[dict]:
                     "residual_distance_correlation") is None
                 else float(
                     c["residual_distance_correlation"])),
+            "peer_excess_spread_db": (
+                None if c.get("peer_excess_spread_db") is None
+                else float(c["peer_excess_spread_db"])),
         }
         for c in raw
     ]

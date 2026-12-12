@@ -202,13 +202,16 @@ class MeanGateMeasuredTest(unittest.TestCase):
         # verdict healthy, mean -1.73 dB, residual std
         # 3.50 dB, detrended 2.53 dB, no revisit delta —
         # it passes the moved gate and every spread cap
-        # measured, and still confirms. Only a strict
-        # revisit requirement stops it, at the genuine
+        # measured, and still confirmed then. Only a strict
+        # revisit requirement stopped it, at the genuine
         # price pinned above; letting a missing delta pass
         # leaves the canonical fake cell at 19 of 60
-        # against 21 ungated (seeds 1-60).
+        # against 21 ungated (seeds 1-60). Since v0.114.0
+        # the peer-excess gate stops it from the other
+        # direction — not spread enough past its peers
+        # (excess 2.39 dB) to be a dying radio.
         result, rewalk = outcome(18, "drift45", "canonical")
-        self.assertEqual(result.outcome, "confirmed")
+        self.assertEqual(result.outcome, "inconclusive")
         self.assertEqual(rewalk.verdict, "healthy")
         self.assertAlmostEqual(
             rewalk.residual_std_db, 3.50, places=2)

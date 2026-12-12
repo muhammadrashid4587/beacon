@@ -180,7 +180,12 @@ library, no dependencies, no BLE hardware needed.
   every two-loop confirmation and adds the ones the third
   loop turns, fakes included, while reading the outcome at
   three loops collects the fake confirmations that fall
-  back on the longer history too.
+  back on the longer history too. Corroboration also needs
+  the beacon spread past its peers (v0.114.0): its
+  detrended residual spread must exceed the peer beacons'
+  median on the same walk by 3 dB in quadrature, because a
+  dying radio adds its own noise and a step adds none —
+  the gate that finally reaches the sag-verdict leg.
   Geometry is measured too (v0.110.0): refutation survives
   an offset or jittered re-walk path, a noisier device and
   a beacon moved between walks, while confirmation swings
@@ -8703,3 +8708,93 @@ third loop is worth walking, walk it before reading the
 outcome at all — a confirmation read at two loops and never
 re-read is the ratchet's, fakes included — and a refutation
 still needs none of it.
+
+## Not spread enough to be dying: the peer-excess gate
+
+The moved gate (v0.111.0) and the distance gate (v0.112.0)
+both read the mean-residual leg. A drifting-bias fake whose
+re-walk reads `battery-sag` itself corroborated through the
+sag-verdict leg untouched — 33 of the 69 fake confirmations
+across the measured variants, including the seed 5 fake the
+third-loop ratchet kept. This version measured a statistic
+neither leg had: the beacon's detrended residual spread
+against its peers on the same walk, now carried on every
+classification as `peer_excess_spread_db` — the quadrature
+excess over the peer beacons' median detrended spread,
+sqrt(max(0, own^2 − peer_median^2)). A dying radio is a
+noisy radio, so a drain carries spread its peers do not; a
+step adds no noise, so its spread is only the geometry
+pattern the reference writes into every residual. The peers
+measure that walk's own floor — this device, this path,
+this day — so the excess cancels what an absolute spread
+floor cannot. One gate ships: corroboration through either
+leg needs a peer excess of at least 3.0 dB, and a quieter
+re-walk lands inconclusive with the peers named in the
+reason. Refutation is untouched, a classification carrying
+no peer excess (written before this version, or no peer
+heard on the floor) passes exactly as before, and the gate
+only ever turns a confirmation inconclusive, never the
+reverse, so zero new fakes by construction.
+
+Measured behaviour (v0.114.0; confirmed of 60, seeds 1-60,
+two-loop dense re-walks; genuine is both charges combined,
+of 120):
+
+| re-walk | genuine | drifting-bias fake |
+|---|---|---|
+| canonical | 73 to 69 | 16 to 6 |
+| loop offset away | 96 to 90 | 23 to 5 |
+| path jitter | 80 to 76 | 14 to 5 |
+| 4 dB device noise | 21 to 21 | 2 to 2 |
+| D moved away | 106 to 98 | 14 to 5 |
+
+Across the variants the gate removes 46 of 69 fake
+confirmations at a cost of 22 of 376 genuine, and it holds
+out of sample: on seeds 31-60 it removes 26 fakes against
+14 genuine (in sample, 20 against 8). The sag-verdict leg
+alone falls 33 to 8 — the leg no earlier gate could reach.
+The genuine confirmations' peer excess medians 4.65 dB
+against the fakes' 2.75, and on the noisy-device variant
+the gate removes nothing and costs nothing, because the
+peer floor rises with the device: that is the point of
+measuring the floor instead of assuming it, and it is why
+this is not the spread cap v0.111.0 rejected read backwards
+by accident — that cap asked whether the beacon was too
+spread to trust and punished the genuine cell, which is
+noisier than the fake; this floor asks whether it is
+spread enough to be dying, relative to the walk it was
+measured on. The price is real and pinned: seed 33 of the
+charge-0.60 drain on the canonical loop reads
+`battery-sag` predicting 1.95 dB with a peer excess of
+0.0 dB — its spread does not exceed its peers' at all —
+and now lands inconclusive. That is the right side to err
+on, for the same reason as the earlier gates: a lost
+confirmation says walk it again, a fake one says replace a
+beacon that only stepped.
+
+The neighbouring forms were measured and rejected. At
+2.5 dB the gate removes 23 fakes for 6 genuine and at
+3.5 dB 54 for 48, so 3.0 is where the trade bends (and
+the scale the battery model's maximum extra noise lives
+on). The beacon's own detrended spread floored at 3.5 dB
+removes 50 fakes but costs 30 genuine, because it cannot
+tell a noisy device from a dying beacon; the spread ratio
+at 2.5 removes 37 fakes for 54 genuine; the plain
+difference at 2.0 dB removes 45 for 27. The quadrature
+excess is the only form whose genuine cost stays near
+twenty, because noise adds in quadrature and the peers
+subtract the walk, not a constant.
+
+The limits are the same shape as every version of this
+evidence. Six canonical fakes remain, seed 7 at a peer
+excess of 3.99 dB — some steps' corner patterns spread
+well past their peers — and the moved-away seed 13 fake
+still confirms through the sag leg at 3.06 dB, just over
+the gate, its distance correlation 0.80 unreachable by a
+mean-leg gate. A genuine drain whose radio stays quiet, or
+whose peers are themselves noisy, will stall at
+inconclusive until someone checks the beacon. The
+procedural core stands, narrowed again but not retired:
+same loop, comparable device, position checked before a
+confirmation is acted on — and a refutation that needs
+none of it.

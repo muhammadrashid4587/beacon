@@ -723,6 +723,38 @@ REWALK_MIN_REPORT_SPAN = 40
 # fakes, because the short window is where the reference
 # pattern is strongest. See the README v0.112.0 notes.
 REWALK_DISTANCE_CORRELATION_MAX = 0.6
+# Peer-excess spread gate, measured v0.114.0 (two-loop dense
+# re-walks, seeds 1-60, canonical/offset-away/jitter/noise-4/
+# moved-away variants): corroboration — either leg, the
+# re-walk's own ``battery-sag`` verdict included — also needs
+# the beacon's detrended residual spread to exceed the peer
+# beacons' median detrended spread, in quadrature, by at
+# least this much. A dying radio is a noisy radio: the drain
+# adds its own noise on top of the walk's, while a step adds
+# none, so the step's spread is only the geometry pattern the
+# reference writes into every residual. The peers measure that
+# walk's own floor — this device, this path, this day — so the
+# excess cancels what an absolute spread floor cannot: on the
+# 4 dB-noise variant the gate removes nothing and costs
+# nothing, because the peer floor rises with the device. This
+# is the spread evidence read in the opposite direction from
+# the cap v0.111.0 rejected: not "too spread to trust" but
+# "not spread enough to be dying". Measured, gating both legs
+# at 3.0 dB removes 46 of 69 drifting-bias confirmations
+# across the variants (canonical 16 to 6, moved-away 14 to 5;
+# the sag-verdict leg alone 33 to 8) at a cost of 22 of 376
+# genuine, holding out of sample (seeds 31-60: 26 fakes
+# removed, 14 genuine lost). At 2.5 dB it removes 23 fakes
+# for 6 genuine and at 3.5 dB 54 for 48 — 3.0 is where the
+# trade bends, and it is also the battery model's maximum
+# extra noise, the scale a dying radio's added spread lives
+# on. Like the other gates it only turns confirmations
+# inconclusive, never the reverse, so zero new fakes by
+# construction; refutation is untouched, and a classification
+# carrying no peer excess (written before v0.114.0, or no peer
+# heard on the floor) passes exactly as before. See the
+# README v0.114.0 notes.
+REWALK_PEER_EXCESS_SPREAD_MIN_DB = 3.0
 DEFAULT_BATTERY_MAX_RSSI_LOSS_DB = 6.0
 
 # The revisit delta must be at least this negative, and at least
@@ -1591,8 +1623,17 @@ class DriftClassification:
     after removing its position pattern — the white spread the
     ``noisy`` verdict rests on, against ``residual_std_db``'s raw
     spread (None when the beacon was never heard, so there is no
-    window to detrend); ``samples`` is the window size; ``reason``
-    says in words why this verdict was reached.
+    window to detrend); ``peer_excess_spread_db`` is how far
+    that detrended spread exceeds the peer beacons' median
+    detrended spread on the same floor, in quadrature —
+    sqrt(max(0, own^2 - peer_median^2)) — the spread this
+    beacon carries that its peers on the same walk do not: a
+    dying radio adds its own noise, a step adds none, and the
+    peers measure the walk's own noise-and-geometry floor, so
+    the excess is the evidence the re-walk confirmation gates
+    on (None when no peer was heard on the floor, so there is
+    no floor to exceed); ``samples`` is the window size;
+    ``reason`` says in words why this verdict was reached.
     """
 
     id: str
@@ -1622,6 +1663,7 @@ class DriftClassification:
     battery_report_first_seq: int | None = None
     battery_report_last_seq: int | None = None
     residual_distance_correlation: float | None = None
+    peer_excess_spread_db: float | None = None
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output, the exported
@@ -1660,7 +1702,13 @@ class DriftClassification:
         from the calibrated position — a displaced beacon's
         residual recovers with distance, a drain's does not
         (null when the history is too short to correlate, or
-        the classification was written before v0.112.0)."""
+        the classification was written before v0.112.0);
+        ``peer_excess_spread_db`` is the detrended spread's
+        quadrature excess over the peer beacons' median
+        detrended spread on the same floor — the spread a
+        dying radio adds that a step does not (null when no
+        peer was heard on the floor, or the classification
+        was written before v0.114.0)."""
         return {
             "id": self.id,
             "floor": self.floor,
@@ -1694,6 +1742,7 @@ class DriftClassification:
                 self.battery_report_last_seq,
             "residual_distance_correlation":
                 self.residual_distance_correlation,
+            "peer_excess_spread_db": self.peer_excess_spread_db,
         }
 
 
@@ -1786,6 +1835,21 @@ def confirm_battery_sag(first: DriftClassification,
     genuine (measured v0.112.0). A re-walk carrying no
     correlation — an older classification, a short history
     — is judged on the verdict and mean alone, as before.
+    Either corroboration leg also needs the beacon to be
+    spread past its peers: its detrended residual spread
+    must exceed the peer beacons' median detrended spread
+    on the same walk, in quadrature, by at least
+    ``REWALK_PEER_EXCESS_SPREAD_MIN_DB``. A dying radio adds
+    its own noise and a step adds none, so a re-walk whose
+    spread is only the walk's own noise-and-geometry floor
+    — the floor the peers measure on that device and path —
+    corroborates nothing however it reads, sag verdict
+    included; that is the leg the earlier gates could not
+    reach, and gating it removes most of the sag-leg fakes
+    (33 to 8 across the measured variants) at a cost of
+    22 of 376 genuine confirmations (measured v0.114.0).
+    A re-walk carrying no peer excess — an older
+    classification, no peer heard — is judged as before.
     Refuted when the re-walk's reports
     predict under 0.5 dB of further loss and the re-walk does
     not itself read ``battery-sag``: the decline stopped,
@@ -1859,11 +1923,33 @@ def confirm_battery_sag(first: DriftClassification,
             distance_correlation is not None
             and distance_correlation
             >= REWALK_DISTANCE_CORRELATION_MAX)
-        if (rewalk.verdict == "battery-sag"
-                or (rewalk.verdict != "moved"
-                    and not distance_pattern
-                    and rewalk.mean_residual_db
-                    <= SAG_MEAN_MAX_DB)):
+        corroborates = (
+            rewalk.verdict == "battery-sag"
+            or (rewalk.verdict != "moved"
+                and not distance_pattern
+                and rewalk.mean_residual_db
+                <= SAG_MEAN_MAX_DB))
+        peer_excess = rewalk.peer_excess_spread_db
+        if (corroborates and peer_excess is not None
+                and peer_excess
+                < REWALK_PEER_EXCESS_SPREAD_MIN_DB):
+            return outcome(
+                "inconclusive",
+                "re-walk reports predict "
+                f"{telemetry:.2f} dB of further loss and the "
+                "re-walk RSSI reads as corroboration "
+                f"(verdict {rewalk.verdict!r}, mean residual "
+                f"{rewalk.mean_residual_db:.2f} dB), but the "
+                "beacon is not spread past its peers: its "
+                "detrended spread exceeds the peer beacons' "
+                f"median by only {peer_excess:.2f} dB in "
+                "quadrature, under the "
+                f"{REWALK_PEER_EXCESS_SPREAD_MIN_DB:.1f} dB a "
+                "dying radio's own noise adds — a step "
+                "carries only the walk's own spread, so this "
+                "corroborates nothing until the beacon is "
+                "checked")
+        if corroborates:
             return outcome(
                 "confirmed",
                 "re-walk reports predict "
@@ -3330,6 +3416,34 @@ class DriftMonitor:
         distance_correlation = _residual_distance_correlation(
             long_window, self._beacons[beacon_id])
 
+        # The detrended spread's excess over the peers — the
+        # evidence the re-walk confirmation gates on
+        # (v0.114.0): each peer beacon heard on this floor
+        # contributes its own window's detrended spread, the
+        # median of those is the walk's own
+        # noise-and-geometry floor, and the excess in
+        # quadrature is the spread this beacon carries that
+        # the walk does not explain. A dying radio adds its
+        # own noise, so its excess runs past 3 dB; a step
+        # adds none, so its excess is whatever pattern its
+        # corner writes beyond the peers'. None when no peer
+        # was heard on the floor — no floor, no excess.
+        peer_spreads = sorted(
+            _detrended_std(list(self._window_for(other, floor)))
+            for other in self._beacons
+            if other != beacon_id
+            and self._window_for(other, floor))
+        if peer_spreads:
+            mid = len(peer_spreads) // 2
+            peer_median = (
+                peer_spreads[mid] if len(peer_spreads) % 2
+                else (peer_spreads[mid - 1]
+                      + peer_spreads[mid]) / 2.0)
+            peer_excess_spread = math.sqrt(max(
+                0.0, detrended_std ** 2 - peer_median ** 2))
+        else:
+            peer_excess_spread = None
+
         def result(verdict: str, reason: str) -> DriftClassification:
             return DriftClassification(
                 id=beacon_id, floor=floor, verdict=verdict,
@@ -3353,7 +3467,8 @@ class DriftMonitor:
                 battery_report_count=count,
                 battery_report_first_seq=first_seq,
                 battery_report_last_seq=last_seq,
-                residual_distance_correlation=distance_correlation)
+                residual_distance_correlation=distance_correlation,
+                peer_excess_spread_db=peer_excess_spread)
 
         if samples < self._min_samples:
             # A window shorter than the minimum blocks the routes

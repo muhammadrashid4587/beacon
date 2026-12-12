@@ -141,7 +141,13 @@ class RewalkOffsetTest(unittest.TestCase):
         # 3 of 30). The swing is the corroboration leg's
         # geometry, not the telemetry.
         result, rewalk = outcome(1, "genuine", "offset-away")
-        self.assertEqual(result.outcome, "confirmed")
+        # Confirmed when measured; since v0.114.0 this seed
+        # is inconclusive — its peer-excess spread is
+        # 2.67 dB, under the 3.0 dB gate, one of the
+        # genuine confirmations that gate costs.
+        self.assertEqual(result.outcome, "inconclusive")
+        self.assertAlmostEqual(
+            rewalk.peer_excess_spread_db, 2.67, places=2)
         self.assertAlmostEqual(
             rewalk.battery_telemetry_loss_db, 2.16, places=2)
         self.assertAlmostEqual(

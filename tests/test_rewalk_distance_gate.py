@@ -207,11 +207,16 @@ class DistanceGateMeasuredTest(unittest.TestCase):
         # passing every spread cap): verdict healthy, mean
         # -1.73 dB, correlation 0.46 — a step on the
         # calibrated spot has no distance pattern to gate
-        # on, and still confirms. The canonical fake cell
-        # only falls 17 to 16 of 60; this gate is for the
-        # displaced beacon, not the step.
+        # on, and still confirmed under this gate. The
+        # canonical fake cell only falls 17 to 16 of 60;
+        # this gate is for the displaced beacon, not the
+        # step. Since v0.114.0 the peer-excess gate stops
+        # this seed instead (excess 2.39 dB, under 3.0): a
+        # step is not spread past its peers either.
         result, rewalk = outcome(18, "drift45", "canonical")
-        self.assertEqual(result.outcome, "confirmed")
+        self.assertEqual(result.outcome, "inconclusive")
+        self.assertAlmostEqual(
+            rewalk.peer_excess_spread_db, 2.39, places=2)
         self.assertEqual(rewalk.verdict, "healthy")
         self.assertAlmostEqual(
             rewalk.residual_distance_correlation, 0.46,

@@ -161,7 +161,15 @@ class RewalkCoverageTest(unittest.TestCase):
         # already taken, not a longer one.
         two = genuine(1, 2, 0.36, 8)
         three = genuine(1, 3, 0.36, 8)
-        self.assertEqual(two, three)
+        # Identical in every field of D's own evidence; the
+        # peer-excess spread alone moves (4.56 to 4.36 dB,
+        # v0.114.0), because the peers keep walking the
+        # third loop D no longer hears.
+        self.assertEqual(
+            {k: v for k, v in two.to_dict().items()
+             if k != "peer_excess_spread_db"},
+            {k: v for k, v in three.to_dict().items()
+             if k != "peer_excess_spread_db"})
         self.assertEqual(
             confirm_battery_sag(
                 classification(), three).outcome,
