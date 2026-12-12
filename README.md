@@ -186,6 +186,12 @@ library, no dependencies, no BLE hardware needed.
   median on the same walk by 3 dB in quadrature, because a
   dying radio adds its own noise and a step adds none —
   the gate that finally reaches the sag-verdict leg.
+  Its excess does not grow into a third loop (v0.115.0):
+  the level separates a drain from a step, the change
+  does not, so no growth gate ships — but a peer-blocked
+  early drain is worth the third loop, read for everyone,
+  while a peer-blocked late drain is dark already and
+  walking will not rescue it.
   Geometry is measured too (v0.110.0): refutation survives
   an offset or jittered re-walk path, a noisier device and
   a beacon moved between walks, while confirmation swings
@@ -8797,4 +8803,80 @@ inconclusive until someone checks the beacon. The
 procedural core stands, narrowed again but not retired:
 same loop, comparable device, position checked before a
 confirmation is acted on — and a refutation that needs
+none of it.
+
+## The excess does not grow: peer growth across the third loop
+
+The peer gate (v0.114.0) cost 22 of 376 genuine
+confirmations, and the obvious follow-up was growth: a
+dying radio gets noisier as its charge falls, so its
+peer excess should grow into a third loop while a step's
+stays flat. This version measured that — two loops
+against three on the same walks, seeds 1-60, the
+canonical, offset-away, jitter, noise-4 and moved-away
+variants, genuine drains at charge 0.60 and 0.36 and the
+drifting-bias fake, all under the peer gate. No
+classifier code moved; both growth ideas are measured
+and rejected, and the tests pin the measurement.
+
+The excess does not grow. The genuine median goes
+4.81 dB at two loops to 4.63 at three (median change
+-0.15 dB; only 206 of 600 walks grow) and the fake's
+2.63 to 2.23 (median change -0.26; 114 of 300 grow).
+Split by charge: the early drain barely grows (median
+change +0.05 dB) and the late drain shrinks (-0.19),
+because it is dark inside the second loop and only its
+peers keep walking, so the floor moves under a frozen
+spread. A growth gate is backwards — requiring any
+growth on a three-loop confirmation removes 281 of 445
+genuine confirmations against 11 of 27 fakes, and even
+tolerating a 1 dB fall removes 61 genuine for 4 fakes.
+The level separates; the change does not. Seed 5's fake
+grows 0.92 to 3.89 dB, past the gate, and stays
+inconclusive only because its re-walk reads healthy;
+seed 1's genuine drain grows 3.56 to 3.85 and falls
+back to inconclusive anyway.
+
+What the third loop does under the peer gate is the
+v0.113.0 protocol result, sharpened (confirmed; genuine
+is both charges combined, of 600 across the variants,
+the fake of 300):
+
+| protocol | genuine | drifting-bias fake |
+|---|---|---|
+| read at two loops | 354 | 23 |
+| read at three loops | 445 | 27 |
+| extend only inconclusive | 469 | 47 |
+
+Extending only the inconclusive walks still ratchets:
+20 of the 23 two-loop fake confirmations fall back when
+re-read at three, and only the read-everyone protocol
+collects that. On the canonical loop alone the fake
+cell reads 6 of 60 at two loops, 6 read at three and
+11 extend-only, against genuine 69, 99 and 103 of 120.
+
+The gate's own cost is partly recoverable by time, not
+by growth as a statistic. Of the walks the peer gate
+alone blocked at two loops — 22 genuine, 46 fake —
+reading at three confirms 9 genuine and 6 fakes. All 9
+genuine rescues are early drains (9 of the 10
+peer-blocked charge-0.60 walks, excess growing a median
+1.79 dB as the charge falls into the noisy band; seed
+33, the gate's pinned price at an excess of 0.0 dB,
+confirms at three at 4.48 dB), and none of the 12
+peer-blocked late drains is rescued, because a dark
+beacon's excess cannot grow (seed 33 at charge 0.36:
+2.63 dB at two loops, 2.63 at three, inconclusive
+both). Lowering the three-loop peer threshold to 2.5 dB
+for peer-blocked walks would rescue 14 genuine against
+the same 6 fakes on these seeds, but that is a
+threshold fitted on the measurement itself and a new
+confirmation path, breaking the zero-new-fakes
+construction every gate since v0.111.0 has kept; it is
+recorded and not shipped. The guidance stands as
+v0.113.0 left it, narrowed once more: if a third loop
+is worth walking, walk it before reading the outcome
+at all — a peer-blocked early drain is the walk most
+likely to turn, a peer-blocked late drain will not, so
+check the beacon instead — and a refutation still needs
 none of it.
