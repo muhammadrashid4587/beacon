@@ -65,6 +65,7 @@ instead, so the mode can be tried with no scanner at all.
 import argparse
 import json
 import math
+import os
 import statistics
 import sys
 from collections import deque
@@ -498,10 +499,15 @@ class LiveTracker:
                  = DEFAULT_FORECAST_WINDOW_HOURS,
                  drift_monitor: DriftMonitor | None = None,
                  rewalk_of: tuple[DriftClassification, ...] = ()):
-        if stale_after <= 0:
-            raise ValueError("stale_after must be positive")
-        if dark_after <= 0:
-            raise ValueError("dark_after must be positive")
+        # Finite, not just positive: ``nan <= 0`` is False, so a
+        # non-finite window or sigma used to pass every check
+        # here and poison the track silently (v0.128.0).
+        if not math.isfinite(stale_after) or stale_after <= 0:
+            raise ValueError(
+                "stale_after must be positive and finite")
+        if not math.isfinite(dark_after) or dark_after <= 0:
+            raise ValueError(
+                "dark_after must be positive and finite")
         if dark_after < stale_after:
             raise ValueError(
                 f"dark_after ({dark_after}) must be at least "
@@ -509,10 +515,13 @@ class LiveTracker:
                 "enough to localise from cannot count as dark")
         if readmit_after < 1:
             raise ValueError("readmit_after must be at least 1")
-        if sigma_rssi_db <= 0:
-            raise ValueError("sigma_rssi_db must be positive")
-        if forecast_window_hours <= 0:
-            raise ValueError("forecast_window_hours must be positive")
+        if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+            raise ValueError(
+                "sigma_rssi_db must be positive and finite")
+        if (not math.isfinite(forecast_window_hours)
+                or forecast_window_hours <= 0):
+            raise ValueError(
+                "forecast_window_hours must be positive and finite")
         self.engine = engine
         self._stale_after = stale_after
         self._dark_after = dark_after
@@ -1591,6 +1600,10 @@ def parse_line(line: str) -> tuple[float, dict[str, float]]:
 
     Returns ``(t, rssi)``. Raises ValueError on a line that is not
     JSON, or that lacks a numeric ``t`` or a ``rssi`` object.
+    Non-finite values are rejected too (v0.128.0): Python's JSON
+    parser accepts ``NaN``/``Infinity`` literals, and a nan
+    timestamp or RSSI used to poison the track instead of
+    failing the line.
     """
     try:
         record = json.loads(line)
@@ -1602,9 +1615,20 @@ def parse_line(line: str) -> tuple[float, dict[str, float]]:
     rssi = record.get("rssi")
     if not isinstance(t, (int, float)) or isinstance(t, bool):
         raise ValueError(f"stream line needs a numeric 't': {line.strip()!r}")
+    if not math.isfinite(t):
+        raise ValueError(f"stream line 't' must be finite: {line.strip()!r}")
     if not isinstance(rssi, dict) or not rssi:
         raise ValueError(f"stream line needs a 'rssi' object: {line.strip()!r}")
-    return float(t), {str(k): float(v) for k, v in rssi.items()}
+    readings = {}
+    for beacon_id, value in rssi.items():
+        if (not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)):
+            raise ValueError(
+                f"stream line RSSI for {beacon_id!r} must be a "
+                f"finite number: {line.strip()!r}")
+        readings[str(beacon_id)] = float(value)
+    return float(t), readings
 
 
 def format_output(t: float, position: LivePosition | None,
@@ -1675,8 +1699,22 @@ def run_demo(stale_after: float, dark_after: float,
     alarming on it; ``drift_beacon`` is a ``(id, dB)`` pair that
     offsets one beacon's RSSI by that many dB for the whole demo
     walk, so the demo can show a beacon going bad mid-track.
-    Returns the recorded track, so the caller can export it."""
+    Returns the recorded track, so the caller can export it.
+    A non-finite drain or drift offset, or a drift beacon the
+    ward does not have, is a ValueError (v0.128.0): a nan drain
+    used to read as no drain at all, and a nan offset poisoned
+    every reading from that beacon."""
+    if (not math.isfinite(battery_drain_per_hour)
+            or battery_drain_per_hour < 0):
+        raise ValueError(
+            "battery_drain_per_hour must be finite and "
+            "non-negative")
+    if drift_beacon is not None and not math.isfinite(drift_beacon[1]):
+        raise ValueError("drift_beacon offset must be finite")
     beacons = default_beacons()
+    if (drift_beacon is not None
+            and drift_beacon[0] not in {b.id for b in beacons}):
+        raise ValueError(f"unknown beacon: {drift_beacon[0]!r}")
     batteries = None
     if battery_drain_per_hour > 0:
         batteries = {"D": BatteryModel(
@@ -1713,10 +1751,21 @@ def run_demo(stale_after: float, dark_after: float,
 
 
 def _parse_battery_levels(spec: str) -> dict[str, float]:
-    """Parse ``--battery-levels``: ``"A=0.9,B=0.6"`` to a dict."""
+    """Parse ``--battery-levels``: ``"A=0.9,B=0.6"`` to a dict.
+
+    A beacon listed twice is an error, not a silent overwrite
+    of the first level by the second — the same audit
+    ``beacon.cli`` got in v0.127.0, applied to the tracking
+    CLIs' own copy of the parser in v0.128.0.
+    """
     levels = {}
     for part in spec.split(","):
         beacon_id, level_text = part.split("=", 1)
+        beacon_id = beacon_id.strip()
+        if beacon_id in levels:
+            raise ValueError(
+                f"duplicate beacon in --battery-levels: "
+                f"{beacon_id!r}")
         levels[beacon_id] = float(level_text)
     return levels
 
@@ -1734,7 +1783,9 @@ def _deployment_plan(args: argparse.Namespace) -> DeploymentPlan:
     try:
         levels = _parse_battery_levels(args.battery_levels) \
             if args.battery_levels is not None else {}
-    except ValueError:
+    except ValueError as exc:
+        if "duplicate" in str(exc):
+            raise
         raise ValueError(
             "--battery-levels takes ID=LEVEL,... e.g. A=0.9,D=0.2")
     unknown = sorted(set(levels) - known_ids)
@@ -1744,6 +1795,53 @@ def _deployment_plan(args: argparse.Namespace) -> DeploymentPlan:
         {b.id: BatteryModel(drain_rate_per_hour=args.drain_rate)
          for b in beacons},
         levels=levels)
+
+
+def _reject_flags_off_surface(parser, checks) -> None:
+    """Reject flags the selected surface cannot use (v0.128.0).
+
+    The ``beacon.cli`` mode-flag audit (v0.127.0) applied to the
+    tracking CLIs: a flag typed off its surface used to be
+    silently ignored — ``--battery-drain-per-hour`` on a stream,
+    ``--drift-beacon`` without ``--demo``, the forecast inputs
+    without ``--forecast``, ``--smoothing-noise-m`` with no
+    smoothed output to smooth. ``checks`` is ``(flag, present,
+    usable, needs)`` rows; every offending flag is named in one
+    exit-2 error. A flag typed at its default asks for nothing
+    and stays accepted (the callers encode that in ``present``);
+    a flag whose presence is the request (``--battery-levels
+    A=1.0``, ``--smoothing-noise-m 2``) is rejected off its
+    surface, as in ``beacon.cli``.
+    """
+    problems = [f"{flag} needs {needs}"
+                for flag, present, usable, needs in checks
+                if present and not usable]
+    if problems:
+        parser.error("; ".join(problems))
+
+
+def _reject_duplicate_output_paths(parser, outputs, inputs=()) -> None:
+    """Reject two outputs (or an output and an input) at one path.
+
+    ``--export-json X --export-csv X`` used to write the JSON,
+    then overwrite it with the CSV, exit 0 — the first flag's
+    output silently destroyed. ``outputs``/``inputs`` are
+    ``(flag, path)`` rows; paths compare after ``abspath``, so
+    ``./x.json`` and ``x.json`` still collide.
+    """
+    seen = {}
+    for flag, path in inputs:
+        if path is not None:
+            seen.setdefault(os.path.abspath(path), flag)
+    for flag, path in outputs:
+        if path is None:
+            continue
+        key = os.path.abspath(path)
+        if key in seen:
+            parser.error(
+                f"{flag} and {seen[key]} name the same path "
+                f"{path!r}; one would overwrite the other")
+        seen[key] = flag
 
 
 def main(argv=None, input_stream=None, output_stream=None) -> int:
@@ -1778,6 +1876,17 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     ``input_stream`` / ``output_stream``
     exist so tests can drive the stream without touching
     sys.stdin / sys.stdout.
+
+    Flag audit (v0.128.0, following ``beacon.cli`` v0.127.0):
+    every flag must belong to the selected surface — the demo
+    knobs (``--battery-drain-per-hour``, ``--drift-beacon``)
+    need ``--demo``, the forecast inputs need ``--forecast``,
+    ``--smoothing-noise-m`` needs a smoothed export — and a
+    non-finite value for any numeric flag is an error (exit
+    2), where ``nan``/``inf`` used to pass the ``<= 0`` checks
+    and poison or silently no-op the track. Two export flags
+    naming one path, and an unwritable export path, are
+    errors instead of a silent overwrite or a traceback.
     """
     parser = argparse.ArgumentParser(
         description="Live BLE indoor-positioning tracker: read RSSI "
@@ -1859,27 +1968,57 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
                         "with its positions smoothed "
                         "(Rauch-Tung-Striebel)")
     args = parser.parse_args(argv)
-    if args.stale_after <= 0:
-        parser.error("--stale-after must be positive")
-    if args.dark_after <= 0:
-        parser.error("--dark-after must be positive")
+    # Finite first: ``nan <= 0`` is False, so every check below
+    # used to wave nan (and most waved inf) through (v0.128.0).
+    if not math.isfinite(args.stale_after) or args.stale_after <= 0:
+        parser.error("--stale-after must be positive and finite")
+    if not math.isfinite(args.dark_after) or args.dark_after <= 0:
+        parser.error("--dark-after must be positive and finite")
     if args.dark_after < args.stale_after:
         parser.error("--dark-after must be at least --stale-after")
     if args.readmit_after < 1:
         parser.error("--readmit-after must be at least 1")
-    if args.sigma_rssi <= 0:
-        parser.error("--sigma-rssi must be positive")
+    if not math.isfinite(args.sigma_rssi) or args.sigma_rssi <= 0:
+        parser.error("--sigma-rssi must be positive and finite")
     if (args.smoothing_noise_m is not None
             and (not math.isfinite(args.smoothing_noise_m)
                  or args.smoothing_noise_m <= 0)):
         parser.error(
             "--smoothing-noise-m must be positive and finite")
-    if args.battery_drain_per_hour < 0:
-        parser.error("--battery-drain-per-hour must not be negative")
-    if args.forecast_window_hours <= 0:
-        parser.error("--forecast-window-hours must be positive")
-    if args.drain_rate < 0:
-        parser.error("--drain-rate must not be negative")
+    if (not math.isfinite(args.battery_drain_per_hour)
+            or args.battery_drain_per_hour < 0):
+        parser.error("--battery-drain-per-hour must be finite "
+                     "and non-negative")
+    if (not math.isfinite(args.forecast_window_hours)
+            or args.forecast_window_hours <= 0):
+        parser.error(
+            "--forecast-window-hours must be positive and finite")
+    if not math.isfinite(args.drain_rate) or args.drain_rate < 0:
+        parser.error(
+            "--drain-rate must be finite and non-negative")
+    _reject_flags_off_surface(parser, (
+        ("--battery-drain-per-hour",
+         args.battery_drain_per_hour != 0.0, args.demo, "--demo"),
+        ("--drift-beacon", args.drift_beacon is not None,
+         args.demo and args.drift, "--demo --drift"),
+        ("--forecast-window-hours",
+         args.forecast_window_hours != DEFAULT_FORECAST_WINDOW_HOURS,
+         args.forecast, "--forecast"),
+        ("--drain-rate", args.drain_rate != 0.05,
+         args.forecast, "--forecast"),
+        ("--battery-levels", args.battery_levels is not None,
+         args.forecast, "--forecast"),
+        ("--smoothing-noise-m", args.smoothing_noise_m is not None,
+         args.export_smoothed_json is not None
+         or args.export_smoothed_csv is not None,
+         "--export-smoothed-json or --export-smoothed-csv"),
+    ))
+    _reject_duplicate_output_paths(parser, (
+        ("--export-json", args.export_json),
+        ("--export-csv", args.export_csv),
+        ("--export-smoothed-json", args.export_smoothed_json),
+        ("--export-smoothed-csv", args.export_smoothed_csv),
+    ))
     plan = None
     if args.forecast:
         try:
@@ -1892,13 +2031,13 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     if args.drift:
         drift_monitor = DriftMonitor(default_beacons())
     if args.drift_beacon is not None:
-        if not args.drift:
-            parser.error("--drift-beacon needs --drift")
         try:
             beacon_id, offset_text = args.drift_beacon.split(":", 1)
             offset_db = float(offset_text)
         except ValueError:
             parser.error("--drift-beacon takes ID:DB, e.g. A:12")
+        if not math.isfinite(offset_db):
+            parser.error("--drift-beacon offset must be finite")
         if beacon_id not in {b.id for b in default_beacons()}:
             parser.error(f"unknown beacon: {beacon_id!r}")
         drift_beacon = (beacon_id, offset_db)
@@ -1914,9 +2053,14 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
                              =args.forecast_window_hours,
                              drift_monitor=drift_monitor,
                              drift_beacon=drift_beacon)
-        _export_track(positions, args.export_json, args.export_csv,
-                      args.export_smoothed_json, args.export_smoothed_csv,
-                      measurement_noise_m=args.smoothing_noise_m)
+        try:
+            _export_track(positions, args.export_json, args.export_csv,
+                          args.export_smoothed_json,
+                          args.export_smoothed_csv,
+                          measurement_noise_m=args.smoothing_noise_m)
+        except (OSError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         return 0
 
     tracker = LiveTracker(PositioningEngine(default_beacons()),
@@ -1934,7 +2078,11 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     for line in source:
         if not line.strip():
             continue
-        t, rssi = parse_line(line)
+        try:
+            t, rssi = parse_line(line)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         position = tracker.feed(rssi, t)
         positions.append(position)
         print(json.dumps(format_output(t, position, tracker.heard,
@@ -1944,9 +2092,13 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
                                        tracker.drift_alarms,
                                        tracker.drift_alerts)),
               file=sink)
-    _export_track(positions, args.export_json, args.export_csv,
-                  args.export_smoothed_json, args.export_smoothed_csv,
-                  measurement_noise_m=args.smoothing_noise_m)
+    try:
+        _export_track(positions, args.export_json, args.export_csv,
+                      args.export_smoothed_json, args.export_smoothed_csv,
+                      measurement_noise_m=args.smoothing_noise_m)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     return 0
 
 

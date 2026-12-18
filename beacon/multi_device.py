@@ -71,6 +71,8 @@ from .tracking import (DEFAULT_DARK_AFTER_S, DEFAULT_FORECAST_WINDOW_HOURS,
                        DEFAULT_READMIT_AFTER, DEFAULT_SIGMA_RSSI_DB,
                        DEFAULT_STALE_AFTER_S, ExcludedBeacon, LivePosition,
                        LiveTracker, _deployment_plan,
+                       _reject_duplicate_output_paths,
+                       _reject_flags_off_surface,
                        evaluate_multi_device_track,
                        evaluate_smoothed_multi_device_track,
                        format_multi_device_report,
@@ -146,8 +148,30 @@ class MultiDeviceTracker:
                  drift_monitor: DriftMonitor | None = None):
         if len(beacons) < 3:
             raise ValueError("positioning needs at least 3 beacons")
-        if forecast_window_hours <= 0:
-            raise ValueError("forecast_window_hours must be positive")
+        # Eager, and finite (v0.128.0): the tunables used to be
+        # checked only when the first device's tracker was built,
+        # so a nan stale window constructed fine and poisoned
+        # the first track instead of failing here.
+        if not math.isfinite(stale_after) or stale_after <= 0:
+            raise ValueError(
+                "stale_after must be positive and finite")
+        if not math.isfinite(dark_after) or dark_after <= 0:
+            raise ValueError(
+                "dark_after must be positive and finite")
+        if dark_after < stale_after:
+            raise ValueError(
+                f"dark_after ({dark_after}) must be at least "
+                f"stale_after ({stale_after}): a beacon still fresh "
+                "enough to localise from cannot count as dark")
+        if readmit_after < 1:
+            raise ValueError("readmit_after must be at least 1")
+        if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
+            raise ValueError(
+                "sigma_rssi_db must be positive and finite")
+        if (not math.isfinite(forecast_window_hours)
+                or forecast_window_hours <= 0):
+            raise ValueError(
+                "forecast_window_hours must be positive and finite")
         self.beacons = list(beacons)
         self._stale_after = stale_after
         self._dark_after = dark_after
@@ -448,8 +472,15 @@ def run_demo(stale_after: float, dark_after: float,
     ``return_truths`` given, returns ``(tracker, truths)`` —
     the ground truth per device, one ``(x, y)`` per step, in
     feed order — so the caller can score the demo tracks with
-    ``evaluate_multi_device_track``."""
+    ``evaluate_multi_device_track``. A non-finite drift offset,
+    or a drift beacon the ward does not have, is a ValueError
+    (v0.128.0) instead of a poisoned or silently healthy walk."""
+    if drift_beacon is not None and not math.isfinite(drift_beacon[1]):
+        raise ValueError("drift_beacon offset must be finite")
     beacons = default_beacons()
+    if (drift_beacon is not None
+            and drift_beacon[0] not in {b.id for b in beacons}):
+        raise ValueError(f"unknown beacon: {drift_beacon[0]!r}")
     forward = simulate_walk(rectangular_walk(20.0, 12.0, 10), beacons,
                             noise_db=2.0, seed=7)
     reverse = simulate_walk(
@@ -775,6 +806,21 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     walk can be scored without re-running the demo.
     ``input_stream`` / ``output_stream`` exist so tests can drive
     the stream without touching sys.stdin / sys.stdout.
+
+    Flag audit (v0.128.0, following ``beacon.cli`` v0.127.0):
+    every flag must belong to the selected surface — the demo
+    knob (``--drift-beacon``) needs ``--demo --drift``, the
+    forecast inputs need ``--forecast``,
+    ``--smoothing-noise-m`` needs a smoothed export or the
+    smoothed demo report, and ``--evaluate-smoothed-file``
+    runs no tracker at all, so the tracker tunables,
+    ``--forecast``/``--drift`` and their inputs are rejected
+    there instead of silently ignored — and a non-finite
+    value for any numeric flag is an error (exit 2), where
+    ``nan``/``inf`` used to pass the ``<= 0`` checks. Two
+    output flags naming one path (or an output naming an
+    input file), and an unwritable output path, are errors
+    instead of a silent overwrite or a traceback.
     """
     parser = argparse.ArgumentParser(
         description="Multi-device BLE indoor-positioning tracker: "
@@ -903,25 +949,90 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
                         "positions, one {\"t\", \"x\", \"y\"} point per "
                         "step (\"floor\" too on multi-floor walks)")
     args = parser.parse_args(argv)
-    if args.stale_after <= 0:
-        parser.error("--stale-after must be positive")
-    if args.dark_after <= 0:
-        parser.error("--dark-after must be positive")
+    # Finite first: ``nan <= 0`` is False, so every check below
+    # used to wave nan (and most waved inf) through (v0.128.0).
+    if not math.isfinite(args.stale_after) or args.stale_after <= 0:
+        parser.error("--stale-after must be positive and finite")
+    if not math.isfinite(args.dark_after) or args.dark_after <= 0:
+        parser.error("--dark-after must be positive and finite")
     if args.dark_after < args.stale_after:
         parser.error("--dark-after must be at least --stale-after")
     if args.readmit_after < 1:
         parser.error("--readmit-after must be at least 1")
-    if args.sigma_rssi <= 0:
-        parser.error("--sigma-rssi must be positive")
+    if not math.isfinite(args.sigma_rssi) or args.sigma_rssi <= 0:
+        parser.error("--sigma-rssi must be positive and finite")
     if (args.smoothing_noise_m is not None
             and (not math.isfinite(args.smoothing_noise_m)
                  or args.smoothing_noise_m <= 0)):
         parser.error(
             "--smoothing-noise-m must be positive and finite")
-    if args.forecast_window_hours <= 0:
-        parser.error("--forecast-window-hours must be positive")
-    if args.drain_rate < 0:
-        parser.error("--drain-rate must not be negative")
+    if (not math.isfinite(args.forecast_window_hours)
+            or args.forecast_window_hours <= 0):
+        parser.error(
+            "--forecast-window-hours must be positive and finite")
+    if not math.isfinite(args.drain_rate) or args.drain_rate < 0:
+        parser.error(
+            "--drain-rate must be finite and non-negative")
+    want_file_report = args.evaluate_smoothed_file is not None
+    tracker_surface = ("--demo or a stream, not "
+                       "--evaluate-smoothed-file")
+    forecast_needs = tracker_surface if want_file_report \
+        else "--forecast"
+    _reject_flags_off_surface(parser, (
+        ("--stale-after", args.stale_after != DEFAULT_STALE_AFTER_S,
+         not want_file_report, tracker_surface),
+        ("--dark-after", args.dark_after != DEFAULT_DARK_AFTER_S,
+         not want_file_report, tracker_surface),
+        ("--readmit-after",
+         args.readmit_after != DEFAULT_READMIT_AFTER,
+         not want_file_report, tracker_surface),
+        ("--sigma-rssi", args.sigma_rssi != DEFAULT_SIGMA_RSSI_DB,
+         not want_file_report, tracker_surface),
+        ("--forecast", args.forecast,
+         not want_file_report, tracker_surface),
+        ("--drift", args.drift,
+         not want_file_report, tracker_surface),
+        ("--drift-beacon", args.drift_beacon is not None,
+         args.demo and args.drift, "--demo --drift"),
+        ("--forecast-window-hours",
+         args.forecast_window_hours != DEFAULT_FORECAST_WINDOW_HOURS,
+         args.forecast and not want_file_report, forecast_needs),
+        ("--drain-rate", args.drain_rate != 0.05,
+         args.forecast and not want_file_report, forecast_needs),
+        ("--battery-levels", args.battery_levels is not None,
+         args.forecast and not want_file_report, forecast_needs),
+        ("--smoothing-noise-m", args.smoothing_noise_m is not None,
+         not want_file_report
+         and (args.export_smoothed_json is not None
+              or args.export_smoothed_csv is not None
+              or args.evaluate_smoothed
+              or args.evaluate_smoothed_json is not None),
+         "--export-smoothed-json, --export-smoothed-csv, "
+         "--evaluate-smoothed or --evaluate-smoothed-json"),
+    ))
+    _reject_duplicate_output_paths(parser, (
+        ("--export-json", args.export_json),
+        ("--export-csv", args.export_csv),
+        ("--export-smoothed-json", args.export_smoothed_json),
+        ("--export-smoothed-csv", args.export_smoothed_csv),
+        ("--evaluate-json", args.evaluate_json),
+        ("--evaluate-smoothed-json", args.evaluate_smoothed_json),
+        ("--evaluate-smoothed-file-json",
+         args.evaluate_smoothed_file_json),
+    ), inputs=(
+        ("--evaluate-smoothed-file", args.evaluate_smoothed_file),
+        ("--ground-truth", args.ground_truth),
+    ))
+    if want_file_report and (args.evaluate
+                             or args.evaluate_json is not None
+                             or args.evaluate_smoothed
+                             or args.evaluate_smoothed_json
+                             is not None):
+        parser.error("--evaluate, --evaluate-json, "
+                     "--evaluate-smoothed and "
+                     "--evaluate-smoothed-json score the demo, "
+                     "not a track file; drop them with "
+                     "--evaluate-smoothed-file")
     if args.evaluate and not args.demo:
         parser.error("--evaluate needs --demo: a stream has no "
                      "ground truth to score against")
@@ -939,7 +1050,6 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
         parser.error("--evaluate-smoothed-file-json needs "
                      "--evaluate-smoothed-file: the report's track "
                      "file")
-    want_file_report = args.evaluate_smoothed_file is not None
     if want_file_report and args.ground_truth is None:
         parser.error("--evaluate-smoothed-file needs --ground-truth: "
                      "a track file has positions but no truth to "
@@ -970,13 +1080,13 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     if args.drift:
         drift_monitor = DriftMonitor(default_beacons())
     if args.drift_beacon is not None:
-        if not args.drift:
-            parser.error("--drift-beacon needs --drift")
         try:
             beacon_id, offset_text = args.drift_beacon.split(":", 1)
             offset_db = float(offset_text)
         except ValueError:
             parser.error("--drift-beacon takes ID:DB, e.g. A:12")
+        if not math.isfinite(offset_db):
+            parser.error("--drift-beacon offset must be finite")
         if beacon_id not in {b.id for b in default_beacons()}:
             parser.error(f"unknown beacon: {beacon_id!r}")
         drift_beacon = (beacon_id, offset_db)
@@ -1004,10 +1114,14 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
             report_dict = report.to_dict()
             report_dict["smoothed"] = True
             report_dict["smoothing_method"] = method
-            with open(args.evaluate_smoothed_file_json, "w",
-                      encoding="utf-8") as handle:
-                json.dump(report_dict, handle, indent=2)
-                handle.write("\n")
+            try:
+                with open(args.evaluate_smoothed_file_json, "w",
+                          encoding="utf-8") as handle:
+                    json.dump(report_dict, handle, indent=2)
+                    handle.write("\n")
+            except OSError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
         print(f"Smoothed track file ({args.evaluate_smoothed_file}, "
               f"{method}):", file=sink)
         print(format_multi_device_report(report), file=sink)
@@ -1043,10 +1157,15 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
                     print(file=sink)
                     print(format_multi_device_report(report), file=sink)
                 if args.evaluate_json is not None:
-                    with open(args.evaluate_json, "w",
-                              encoding="utf-8") as handle:
-                        json.dump(report.to_dict(), handle, indent=2)
-                        handle.write("\n")
+                    try:
+                        with open(args.evaluate_json, "w",
+                                  encoding="utf-8") as handle:
+                            json.dump(report.to_dict(), handle,
+                                      indent=2)
+                            handle.write("\n")
+                    except OSError as exc:
+                        print(str(exc), file=sys.stderr)
+                        return 2
             if (args.evaluate_smoothed
                     or args.evaluate_smoothed_json is not None):
                 smoothed_report = evaluate_smoothed_multi_device_track(
@@ -1062,10 +1181,15 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
                     smoothed_dict = smoothed_report.to_dict()
                     smoothed_dict["smoothed"] = True
                     smoothed_dict["smoothing_method"] = "rts"
-                    with open(args.evaluate_smoothed_json, "w",
-                              encoding="utf-8") as handle:
-                        json.dump(smoothed_dict, handle, indent=2)
-                        handle.write("\n")
+                    try:
+                        with open(args.evaluate_smoothed_json, "w",
+                                  encoding="utf-8") as handle:
+                            json.dump(smoothed_dict, handle,
+                                      indent=2)
+                            handle.write("\n")
+                    except OSError as exc:
+                        print(str(exc), file=sys.stderr)
+                        return 2
         else:
             tracker = run_demo(args.stale_after, args.dark_after,
                                args.readmit_after, args.sigma_rssi, sink,
@@ -1079,7 +1203,11 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
         for line in source:
             if not line.strip():
                 continue
-            device_id, t, rssi = parse_device_line(line)
+            try:
+                device_id, t, rssi = parse_device_line(line)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
             position = tracker.feed(device_id, rssi, t)
             device_tracker = tracker.tracker(device_id)
             print(json.dumps(format_device_output(
@@ -1092,18 +1220,22 @@ def main(argv=None, input_stream=None, output_stream=None) -> int:
     # so the flags are quietly skipped rather than failing a run
     # that streamed nothing.
     if tracker.devices:
-        if args.export_json is not None:
-            tracker.export_track_json(args.export_json)
-        if args.export_csv is not None:
-            tracker.export_track_csv(args.export_csv)
-        if args.export_smoothed_json is not None:
-            tracker.export_smoothed_track_json(
-                args.export_smoothed_json,
-                measurement_noise_m=args.smoothing_noise_m)
-        if args.export_smoothed_csv is not None:
-            tracker.export_smoothed_track_csv(
-                args.export_smoothed_csv,
-                measurement_noise_m=args.smoothing_noise_m)
+        try:
+            if args.export_json is not None:
+                tracker.export_track_json(args.export_json)
+            if args.export_csv is not None:
+                tracker.export_track_csv(args.export_csv)
+            if args.export_smoothed_json is not None:
+                tracker.export_smoothed_track_json(
+                    args.export_smoothed_json,
+                    measurement_noise_m=args.smoothing_noise_m)
+            if args.export_smoothed_csv is not None:
+                tracker.export_smoothed_track_csv(
+                    args.export_smoothed_csv,
+                    measurement_noise_m=args.smoothing_noise_m)
+        except (OSError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     return 0
 
 

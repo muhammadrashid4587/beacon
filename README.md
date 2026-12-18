@@ -364,7 +364,26 @@ whose window outgrew it, crashed too — the history now sizes
 to the walk), a duplicated `--battery-levels` beacon
 silently overwrote the first level, and a missing map input
 or unwritable map/sweep-JSON output crashed instead of
-exiting 2.
+exiting 2. The tracking CLIs (`python -m beacon.tracking`,
+`python -m beacon.multi_device`) got the same audit in
+v0.128.0: `--battery-drain-per-hour` and `--drift-beacon` on
+a stream, the forecast inputs (`--forecast-window-hours`,
+`--drain-rate`, `--battery-levels`) without `--forecast`,
+and `--smoothing-noise-m` with no smoothed output were
+silently ignored, as were the tracker tunables,
+`--forecast` and `--drift` on `--evaluate-smoothed-file`,
+which runs no tracker at all — every flag must now belong
+to its surface (exit 2, every offending flag named; a
+default typed or not stays accepted). Non-finite values
+passed every `<= 0` check there (`nan` compares False to
+everything): a `nan` stale window, sigma, forecast window,
+drain or drift offset now exits 2, a duplicated
+`--battery-levels` beacon is an error instead of a silent
+overwrite, two output flags naming one path no longer
+overwrite each other, an unwritable export/report path
+exits 2 instead of crashing, and a stream line carrying a
+non-finite `t` or RSSI fails the run instead of poisoning
+the track.
 
 Use it as a library:
 
@@ -2785,7 +2804,22 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   multi-floor `--steps` past 62) classifies instead of
   crashing. The library entry points reject the non-finite
   values of their own (`BatteryModel`,
-  `replacement_schedule`, `render_track_replay`).
+  `replacement_schedule`, `render_track_replay`). The
+  tracking CLIs were audited the same way in v0.128.0:
+  every `beacon.tracking` / `beacon.multi_device` flag must
+  belong to its surface (the demo knobs need `--demo`, the
+  forecast inputs need `--forecast`, `--smoothing-noise-m`
+  needs a smoothed output, and `--evaluate-smoothed-file`
+  rejects the tracker tunables, `--forecast` and `--drift`
+  it cannot use), non-finite numeric values exit 2 instead
+  of passing the `<= 0` checks, a duplicated
+  `--battery-levels` beacon and two outputs naming one
+  path are errors instead of silent overwrites, unwritable
+  export/report paths exit 2 instead of crashing, and a
+  stream line with a non-finite `t` or RSSI fails the run.
+  The library entry points reject the non-finite values of
+  their own (`LiveTracker`, `MultiDeviceTracker` — eagerly,
+  not on the first device — and both `run_demo`s).
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`
