@@ -296,6 +296,51 @@ def _check_step_noise(measurement_noise,
     return step_r
 
 
+# --- KalmanFilter.update position audit (v0.146.0) -------------
+# The per-step noises were audited in v0.145.0, but the position
+# they weight was still taken on trust: a string ``"ab"`` was
+# stored as the state and returned as the first position, a
+# three-tuple was returned whole while only its first two
+# entries were tracked, a bool read as 1, a nan or inf
+# coordinate poisoned the state, the history and every
+# smoothed position after it, a None/scalar/dict crashed with
+# TypeError/KeyError, a one-tuple with IndexError, a string
+# coordinate crashed on the second update, and an int too
+# large to convert crashed with OverflowError there too. The
+# position is now validated whole — together with the noise
+# overrides, before any state or history is touched — so a
+# rejected step leaves the filter exactly as it was, while an
+# int pair, a list pair, negative and tiny coordinates still
+# update.
+
+
+def _check_position(position) -> tuple[float, float]:
+    """One measured position, whole: an (x, y) pair of finite
+    numbers, returned as floats."""
+    if (not isinstance(position, (list, tuple))
+            or len(position) != 2):
+        raise ValueError(
+            "position must be an (x, y) pair of finite "
+            f"numbers: got {position!r}")
+    checked = []
+    for value in position:
+        if (not isinstance(value, (int, float))
+                or isinstance(value, bool)):
+            raise ValueError(
+                "position must be an (x, y) pair of finite "
+                f"numbers: got {position!r}")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise ValueError(
+                "position must be an (x, y) pair of finite "
+                f"numbers: got {position!r}")
+        checked.append(float(value))
+    return (checked[0], checked[1])
+
+
 class MovingAverageFilter:
     """Moving average over the last ``window`` (x, y) estimates.
 
@@ -435,8 +480,11 @@ class KalmanFilter:
         Both overrides are validated whole before any state
         or history is touched (v0.145.0), so a rejected step
         leaves the filter exactly as it was instead of
-        poisoning it to nan.
+        poisoning it to nan. The position itself is validated
+        the same way (v0.146.0): it must be an (x, y) pair of
+        finite numbers.
         """
+        position = _check_position(position)
         step_r = _check_step_noise(measurement_noise,
                                    measurement_covariance)
         if step_r is None:

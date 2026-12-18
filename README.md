@@ -693,6 +693,20 @@ is touched, so a rejected step leaves the filter exactly as
 it was, while an int or tiny scalar noise, a tuple covariance
 with int entries, a negative off-diagonal and a tiny
 diagonal covariance still update.
+The position `KalmanFilter.update` weights got the same audit
+in v0.146.0: a string `"ab"` was stored as the state and
+returned as the first position, a three-tuple was returned
+whole while only its first two entries were tracked, a bool
+read as 1, a nan or inf coordinate poisoned the state, the
+history and every smoothed position after it, a None, scalar
+or dict crashed with TypeError/KeyError, a one-tuple with
+IndexError, a string coordinate crashed on the second update,
+and an int too large to convert crashed with OverflowError
+there too. The position is now validated whole — together
+with the noise overrides, before any state or history is
+touched — so a rejected step leaves the filter exactly as it
+was, while an int pair, a list pair, negative and tiny
+coordinates still update.
 
 Use it as a library:
 
