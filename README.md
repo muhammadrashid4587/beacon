@@ -494,6 +494,25 @@ a rejected validation produces no verdict — while coincident
 or collinear beacons with distinct ids stay a geometry
 verdict, and a floor with two beacons still validates
 `cannot_triangulate`.
+The coverage heatmap and the ward-map overlay got the same
+audit in v0.135.0: a bool sigma, a duplicated beacon id or a
+string `beacons` made every heatmap cell's ellipse raise, and
+the degenerate-geometry handler turned that into a ward of
+degenerate cells instead of a caller error, a nan cell
+summarised to a nan mean, a nan semi-major coloured very loose
+while a nan planner horizon coloured green, and the overlay
+rendered a nan ward width, nan coverage in its header and
+`drift="yes"` without complaint.
+`coverage_heatmap`/`heatmap_summary`/`planner_heatmap`/
+`planner_heatmap_summary`/`confidence_colour`/`planner_colour`
+(and `CoverageCell`/`HeatmapSummary`/`PlannerCell`/
+`PlannerHeatmapSummary` themselves) and `render_map_overlay`/
+`write_map_overlay`/`load_track_for_overlay` now validate the
+whole input first and raise `ValueError` — one bad row rejects
+the whole track, a rejected write leaves any existing output
+file untouched — while coincident beacons still give
+degenerate (`None`) cells and a no-ellipse row still plots
+grey.
 
 Use it as a library:
 
@@ -1145,6 +1164,14 @@ with its legend, so the plan and planner summary lines are never
 clipped below the SVG — the plain overlay's legend already
 overflowed its 560 px canvas before this change, and now renders
 at 594 px.
+Since v0.135.0 the planner heatmap validates its whole input
+first: unique real beacons, positive finite dimensions and
+spacing, and a real `DeploymentPlan` covering the layout — and
+a hand-built `PlannerCell`/`PlannerHeatmapSummary` must agree
+with itself (a stable cell names no limiting beacon, an
+earliest degradation means some cell actually degrades), while
+`planner_colour` rejects a nan, inf or negative horizon
+instead of colouring it green or red.
 
 ## Drift alarms on the ward-map overlay
 
@@ -2236,6 +2263,18 @@ Measured behaviour: the default demo export
 (`examples/live-track-export.json`, 40 rows, coverage 1.0)
 renders 40 track points, 40 ellipses, all four beacons, and the
 same SVG from the CSV export — JSON and CSV are the same track.
+Since v0.135.0 the overlay validates its whole input before
+any SVG is built: unique real beacons, positive finite ward
+dimensions, spacing and sigma (checked even with both heatmaps
+off), bool `heatmap`/`planner`/`drift`, an int `floor`, a
+string `title`, and every row — the raw track's and the
+smoothed rows', on every floor, not just the plotted one — on
+the fields the overlay reads (finite position and timestamp,
+int floor, coverage in (0, 1] and one located share per
+device, timestamps that do not go backwards within a device,
+sane ellipses, well-formed drift alarms naming beacons on the
+map). A rejected `write_map_overlay` leaves any existing
+output file untouched.
 
 ## Coverage heatmap
 
@@ -2287,6 +2326,15 @@ per-point ellipses come from the export — so since v0.125.0 a
 non-default `--noise` there is rejected (exit 2, suggesting
 `--map-heatmap`) instead of rendering the identical SVG at
 every sigma, `nan` included, as it did before.
+Since v0.135.0 the heatmap validates its whole input first:
+a bool sigma, a duplicated beacon id or a string `beacons`
+used to make every cell's ellipse raise, and the
+degenerate-geometry handler reported a ward of degenerate
+cells instead of a caller error — all now raise `ValueError`
+before any cell is scored, as do a duplicated grid point in
+`heatmap_summary` and a hand-built cell or summary no heatmap
+could have produced (nan axis, worst below the mean). The
+only `None` cells left are genuinely degenerate geometry.
 
 ## Live track replay
 
@@ -2826,6 +2874,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   coverage 1.0) the overlay renders 40 points, 40 ellipses and
   all four beacons, and the JSON and CSV exports render the
   identical SVG.
+- Per-beacon coverage heatmap  identical SVG. The overlay was audited in v0.135.0:
+  `render_map_overlay`/`write_map_overlay`/
+  `load_track_for_overlay` validate the whole input — unique
+  real beacons, positive finite dimensions/spacing/sigma,
+  bool flags, int floor, every row on every floor — before
+  any SVG is built, so a nan ward, nan coverage or
+  `drift="yes"` renders nothing and a rejected write leaves
+  the existing output file untouched.
 - Per-beacon coverage heatmap on the ward-map overlay — done:
   `coverage_heatmap` grids the ward and scores each cell with
   the 95% ellipse semi-major axis the beacon layout would give
@@ -2846,6 +2902,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   (9, 1) m throughout), a bad noise exits 2 instead of reading
   as degenerate geometry, and `HeatmapSummary.sigma_rssi_db`
   carries the assumption.
+- Live-track replay animation  carries the assumption. The heatmap was audited with the
+  overlay in v0.135.0: `coverage_heatmap`/`heatmap_summary`/
+  `confidence_colour` (and `CoverageCell`/`HeatmapSummary`)
+  validate the whole input before any cell is scored, so a
+  bool sigma or duplicated beacon is a caller error instead
+  of a ward of degenerate cells, and a nan cell no longer
+  summarises to a nan mean; coincident beacons still give
+  degenerate cells.
 - Live-track replay animation (replay an exported live track
   as an animated sequence) — done: `render_track_replay`
   renders an exported track as a self-contained animated SVG —
@@ -3151,6 +3215,15 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   levels 0.9, 0.6, 0.4, 0.2 turn all 60 cells red — every cell's
   three nearest include C or D, so the whole ward starts
   degrading within 1.3 hours.
+  levels 0.9, 0.6, 0.4, 0.2 turn all 60 cells red — every cell's
+  three nearest include C or D, so the whole ward starts
+  degrading within 1.3 hours. The planner heatmap was audited
+  with the overlay in v0.135.0: `planner_heatmap`/
+  `planner_heatmap_summary`/`planner_colour` (and
+  `PlannerCell`/`PlannerHeatmapSummary`) validate the whole
+  input — unique beacons, a real plan covering the layout,
+  cells and summaries that agree with themselves — and a nan
+  horizon no longer colours green.
 - Planner forecast flags on the live track — done: `LiveTracker`
   takes an optional `DeploymentPlan` and every live position
   carries one `ForecastFlag` per beacon — the soonest of its

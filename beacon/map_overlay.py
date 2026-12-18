@@ -53,7 +53,78 @@ from .beacon import Beacon
 from .deployment import BeaconForecast, DeploymentPlan
 from .export import load_track_csv, load_track_json
 from .fingerprint import grid_points
-from .placement import placement_uncertainty
+from .placement import (_check_beacons, _check_count, _check_positive,
+                        _check_room, _check_sigma,
+                        placement_uncertainty)
+from .rssi import _check_finite_number
+
+# --- Coverage-heatmap / map-overlay input audit (v0.135.0) -------
+# Following the placement/layout audit (v0.134.0): the heatmap and
+# overlay surfaces took theirs on trust, and worse, swallowed the
+# evidence. A bool sigma, a duplicated beacon id or a string
+# ``beacons`` made every cell's placement_uncertainty raise, and
+# coverage_heatmap's degenerate-geometry handler turned that into
+# a ward of degenerate cells instead of a caller error; a nan
+# cell summarised to a nan mean, a nan semi-major coloured very
+# loose and a nan planner horizon coloured green; the overlay
+# rendered a nan ward width, nan coverage in its header, negative
+# ellipses and ``drift="yes"`` without complaint, and a hand-built
+# summary could claim a worst below its mean. Every surface now
+# validates the whole input first and raises ValueError, so the
+# only ValueError left inside the heatmap loop is a genuinely
+# degenerate geometry, and a rejected overlay renders no SVG (and
+# write_map_overlay leaves any existing output file untouched).
+# Rows are validated whole too — every row, not just the plotted
+# floor's — on the fields the overlay reads; fields it never reads
+# (beacons_used, forecasts, ...) stay the export's business.
+
+_MILESTONES = ("rssi_loss", "extra_noise", "dark")
+_VERDICTS = ("healthy", "battery-sag", "moved", "noisy", "uncertain")
+
+
+def _check_point(value, label: str) -> tuple[float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError(
+            f"{label} must be an (x, y) pair: got {value!r}")
+    _check_finite_number(value[0], f"{label} x")
+    _check_finite_number(value[1], f"{label} y")
+    return tuple(value)
+
+
+def _check_cells(cells, cell_type, label: str) -> list:
+    """A heatmap's cells whole: real cells, one per grid point.
+
+    A duplicated point double-counted that cell in the mean (and
+    could move the planner's earliest), and a non-cell crashed
+    with AttributeError inside the summary.
+    """
+    if not isinstance(cells, (list, tuple)):
+        raise ValueError(
+            f"{label} cells must be a list or tuple of "
+            f"{cell_type.__name__}: got {cells!r}")
+    seen = set()
+    for cell in cells:
+        if not isinstance(cell, cell_type):
+            raise ValueError(f"not a {cell_type.__name__}: {cell!r}")
+        if (cell.x, cell.y) in seen:
+            raise ValueError(
+                f"duplicate {label} cell at ({cell.x!r}, "
+                f"{cell.y!r}): one grid point cannot count twice")
+        seen.add((cell.x, cell.y))
+    return list(cells)
+
+
+def _check_plan(plan, beacons) -> dict:
+    """The deployment plan whole, as beacon id -> forecast."""
+    if not isinstance(plan, DeploymentPlan):
+        raise ValueError(f"not a DeploymentPlan: {plan!r}")
+    forecasts = {f.beacon_id: f for f in plan.forecasts}
+    missing = sorted({b.id for b in beacons} - set(forecasts))
+    if missing:
+        raise ValueError(
+            "no forecast in the plan for beacons: "
+            + ", ".join(missing))
+    return forecasts
 
 # SVG canvas: the ward is drawn inside the margin, keeping its
 # aspect ratio, so a 20 x 12 m ward does not stretch.
@@ -130,6 +201,15 @@ class CoverageCell:
     y: float
     semi_major: float | None
 
+    def __post_init__(self):
+        # Validated at construction (v0.135.0): a nan position or
+        # a nan/negative axis summarised and coloured as if it
+        # were coverage.
+        _check_finite_number(self.x, "cell x")
+        _check_finite_number(self.y, "cell y")
+        if self.semi_major is not None:
+            _check_positive(self.semi_major, "semi_major")
+
 
 @dataclass(frozen=True)
 class HeatmapSummary:
@@ -151,6 +231,37 @@ class HeatmapSummary:
     n_cells: int
     sigma_rssi_db: float = 2.0
 
+    def __post_init__(self):
+        # Validated at construction (v0.135.0), like LayoutScore:
+        # no nan mean, no worst below the mean, and the
+        # degenerate count leaves a defined cell — a summary of
+        # only degenerate cells is the error heatmap_summary
+        # raises, not a summary.
+        _check_positive(self.mean_semi_major, "mean_semi_major")
+        _check_positive(self.worst_semi_major, "worst_semi_major")
+        if self.worst_semi_major < self.mean_semi_major:
+            raise ValueError(
+                f"worst_semi_major ({self.worst_semi_major!r}) "
+                f"cannot be below mean_semi_major "
+                f"({self.mean_semi_major!r})")
+        object.__setattr__(
+            self, "worst_point",
+            _check_point(self.worst_point, "worst_point"))
+        _check_count(self.n_cells, "n_cells", 1)
+        _check_count(self.degenerate_cells, "degenerate_cells", 0)
+        if self.degenerate_cells >= self.n_cells:
+            raise ValueError(
+                f"degenerate_cells ({self.degenerate_cells}) must "
+                f"leave at least one defined cell of n_cells "
+                f"({self.n_cells})")
+        if (self.n_cells - self.degenerate_cells == 1
+                and self.mean_semi_major != self.worst_semi_major):
+            raise ValueError(
+                "with one defined cell the mean is that cell's "
+                "axis, so mean_semi_major must equal "
+                "worst_semi_major")
+        _check_sigma(self.sigma_rssi_db)
+
 
 def coverage_heatmap(beacons: list[Beacon], width_m: float = 20.0,
                      height_m: float = 12.0, spacing: float = 2.0,
@@ -166,21 +277,25 @@ def coverage_heatmap(beacons: list[Beacon], width_m: float = 20.0,
     overlay's per-point ellipses, so the heatmap and the track
     agree about where the ward is well covered and where it is
     thin. Raises ValueError for fewer than three beacons,
-    non-positive dimensions or spacing, or a
-    ``sigma_rssi_db`` that is not positive and finite — checked
-    up front, so a bad noise is not misreported as a ward of
-    degenerate cells (every cell's ellipse is undefined at zero
-    noise).
+    duplicated beacon ids, or dimensions, spacing or
+    ``sigma_rssi_db`` that are not positive finite numbers — the
+    whole input is validated first (v0.135.0), so a bool sigma or
+    a duplicated beacon is a caller error, not a ward of
+    degenerate cells: before, every cell's ellipse raised and the
+    degenerate-geometry handler below swallowed it. The only
+    ``None`` cells left are genuinely degenerate geometry
+    (coincident or collinear beacons).
     """
-    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
-        raise ValueError(
-            "sigma_rssi_db must be positive and finite")
-    if len(beacons) < 3:
-        raise ValueError("a coverage heatmap needs at least 3 beacons")
-    if spacing <= 0:
-        raise ValueError("spacing must be positive")
+    # Sigma first, as before: even too few beacons does not mask
+    # a bad sigma.
+    _check_sigma(sigma_rssi_db)
+    beacons = _check_beacons(
+        beacons, 3, "a coverage heatmap needs at least 3 beacons")
+    _check_room(width_m, height_m)
+    _check_positive(spacing, "spacing")
+    points = grid_points(width_m, height_m, spacing)
     cells = []
-    for x, y in grid_points(width_m, height_m, spacing):
+    for x, y in points:
         try:
             unc = placement_uncertainty(beacons, x, y, sigma_rssi_db)
         except ValueError:
@@ -199,12 +314,14 @@ def heatmap_summary(cells: list[CoverageCell],
     ``sigma_rssi_db`` is the assumed RSSI noise the cells were
     scored at (the same value passed to :func:`coverage_heatmap`);
     it is carried on the summary, not re-derived from the cells.
-    Raises ValueError when no cell gave a defined ellipse, or
-    when ``sigma_rssi_db`` is not positive and finite.
+    Raises ValueError when no cell gave a defined ellipse, on a
+    duplicated grid point or a non-cell, or when
+    ``sigma_rssi_db`` is not positive and finite — validated
+    whole first (v0.135.0), so a nan cell no longer summarises
+    to a nan mean.
     """
-    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
-        raise ValueError(
-            "sigma_rssi_db must be positive and finite")
+    _check_sigma(sigma_rssi_db)
+    cells = _check_cells(cells, CoverageCell, "coverage heatmap")
     defined = [cell for cell in cells if cell.semi_major is not None]
     if not defined:
         raise ValueError("no heatmap cell gave a defined uncertainty")
@@ -240,6 +357,38 @@ class PlannerCell:
     limiting_beacon: str | None
     limiting_milestone: str | None
 
+    def __post_init__(self):
+        # Validated at construction (v0.135.0): the horizon and
+        # its limiting beacon/milestone agree — a stable cell
+        # names neither, a degrading cell names both, at finite
+        # hours from now (never is None, not inf, on a cell).
+        _check_finite_number(self.x, "cell x")
+        _check_finite_number(self.y, "cell y")
+        if self.hours_to_degrade is None:
+            if (self.limiting_beacon is not None
+                    or self.limiting_milestone is not None):
+                raise ValueError(
+                    "a cell that never degrades has no limiting "
+                    f"beacon or milestone: got "
+                    f"{self.limiting_beacon!r} / "
+                    f"{self.limiting_milestone!r}")
+            return
+        _check_finite_number(
+            self.hours_to_degrade, "hours_to_degrade")
+        if self.hours_to_degrade < 0:
+            raise ValueError(
+                f"hours_to_degrade must not be negative: got "
+                f"{self.hours_to_degrade!r}")
+        if (not isinstance(self.limiting_beacon, str)
+                or not self.limiting_beacon):
+            raise ValueError(
+                f"limiting_beacon must be a non-empty string: "
+                f"got {self.limiting_beacon!r}")
+        if self.limiting_milestone not in _MILESTONES:
+            raise ValueError(
+                f"limiting_milestone must be one of "
+                f"{_MILESTONES}: got {self.limiting_milestone!r}")
+
 
 @dataclass(frozen=True)
 class PlannerHeatmapSummary:
@@ -258,6 +407,56 @@ class PlannerHeatmapSummary:
     earliest_milestone: str | None
     never_degrade_cells: int
     n_cells: int
+
+    def __post_init__(self):
+        # Validated at construction (v0.135.0): the earliest
+        # degradation is all-or-nothing and agrees with the
+        # stable count — every cell stable means no earliest,
+        # an earliest means at least one cell degrades.
+        _check_count(self.n_cells, "n_cells", 1)
+        _check_count(
+            self.never_degrade_cells, "never_degrade_cells", 0)
+        if self.never_degrade_cells > self.n_cells:
+            raise ValueError(
+                f"never_degrade_cells "
+                f"({self.never_degrade_cells}) cannot exceed "
+                f"n_cells ({self.n_cells})")
+        if self.earliest_hours is None:
+            if (self.earliest_point is not None
+                    or self.earliest_beacon is not None
+                    or self.earliest_milestone is not None):
+                raise ValueError(
+                    "no earliest degradation means no earliest "
+                    "point, beacon or milestone")
+            if self.never_degrade_cells != self.n_cells:
+                raise ValueError(
+                    "with no earliest degradation every cell is "
+                    f"stable: never_degrade_cells "
+                    f"({self.never_degrade_cells}) must equal "
+                    f"n_cells ({self.n_cells})")
+            return
+        _check_finite_number(self.earliest_hours, "earliest_hours")
+        if self.earliest_hours < 0:
+            raise ValueError(
+                f"earliest_hours must not be negative: got "
+                f"{self.earliest_hours!r}")
+        object.__setattr__(
+            self, "earliest_point",
+            _check_point(self.earliest_point, "earliest_point"))
+        if (not isinstance(self.earliest_beacon, str)
+                or not self.earliest_beacon):
+            raise ValueError(
+                f"earliest_beacon must be a non-empty string: "
+                f"got {self.earliest_beacon!r}")
+        if self.earliest_milestone not in _MILESTONES:
+            raise ValueError(
+                f"earliest_milestone must be one of "
+                f"{_MILESTONES}: got {self.earliest_milestone!r}")
+        if self.never_degrade_cells == self.n_cells:
+            raise ValueError(
+                "an earliest degradation means at least one cell "
+                "degrades, so never_degrade_cells cannot equal "
+                "n_cells")
 
 
 def _earliest_milestone(forecast: BeaconForecast
@@ -313,10 +512,17 @@ def planner_colour(hours_to_degrade: float | None) -> str:
 
     ``None`` (the cell never degrades) is teal; otherwise the band
     the horizon falls in — red inside four hours, amber inside
-    twelve, green beyond.
+    twelve, green beyond. Raises ValueError on a horizon that is
+    not finite hours from now (v0.135.0): nan coloured green and
+    a negative horizon red before.
     """
     if hours_to_degrade is None:
         return PLANNER_STABLE_COLOUR
+    _check_finite_number(hours_to_degrade, "hours_to_degrade")
+    if hours_to_degrade < 0:
+        raise ValueError(
+            f"hours_to_degrade must not be negative: got "
+            f"{hours_to_degrade!r}")
     for limit, colour, _label in PLANNER_BANDS:
         if hours_to_degrade <= limit:
             return colour
@@ -334,23 +540,21 @@ def planner_heatmap(beacons: list[Beacon], plan: DeploymentPlan,
     RSSI would dominate the solve there, so the ones the cell
     depends on. A cell is stable (``hours_to_degrade`` ``None``)
     only when none of those three ever degrades. Raises ValueError
-    for fewer than three beacons, non-positive dimensions or
-    spacing, or a beacon in the layout with no forecast in the
-    plan — a missing forecast is a gap in the plan, not a stable
-    beacon.
+    for fewer than three beacons, duplicated beacon ids,
+    dimensions or spacing that are not positive finite numbers,
+    a ``plan`` that is not a DeploymentPlan, or a beacon in the
+    layout with no forecast in the plan — a missing forecast is
+    a gap in the plan, not a stable beacon. The whole input is
+    validated first (v0.135.0).
     """
-    if len(beacons) < 3:
-        raise ValueError("a planner heatmap needs at least 3 beacons")
-    if spacing <= 0:
-        raise ValueError("spacing must be positive")
-    forecasts = {f.beacon_id: f for f in plan.forecasts}
-    missing = sorted({b.id for b in beacons} - set(forecasts))
-    if missing:
-        raise ValueError(
-            "no forecast in the plan for beacons: "
-            + ", ".join(missing))
+    beacons = _check_beacons(
+        beacons, 3, "a planner heatmap needs at least 3 beacons")
+    _check_room(width_m, height_m)
+    _check_positive(spacing, "spacing")
+    forecasts = _check_plan(plan, beacons)
+    points = grid_points(width_m, height_m, spacing)
     cells = []
-    for x, y in grid_points(width_m, height_m, spacing):
+    for x, y in points:
         nearest = sorted(
             beacons,
             key=lambda b: math.hypot(b.x - x, b.y - y))[:3]
@@ -376,8 +580,10 @@ def planner_heatmap_summary(cells: list[PlannerCell]
 
     The earliest degrading cell wins; ties go to the first cell in
     grid order, so the answer is deterministic. Raises ValueError
-    on an empty cell list.
+    on an empty cell list, a duplicated grid point or a non-cell
+    (v0.135.0).
     """
+    cells = _check_cells(cells, PlannerCell, "planner heatmap")
     if not cells:
         raise ValueError("cannot summarise an empty planner heatmap")
     never = sum(1 for cell in cells
@@ -446,10 +652,13 @@ def confidence_colour(semi_major: float | None) -> str:
     """The confidence colour for one point's 95% ellipse.
 
     ``None`` (no ellipse) is grey; otherwise the band the
-    semi-major axis falls in.
+    semi-major axis falls in. Raises ValueError on an axis that
+    is not positive and finite (v0.135.0): nan coloured very
+    loose and a negative axis tight before.
     """
     if semi_major is None:
         return NO_ELLIPSE_COLOUR
+    _check_positive(semi_major, "semi_major")
     for limit, colour, _label in CONFIDENCE_BANDS:
         if semi_major <= limit:
             return colour
@@ -547,6 +756,170 @@ def _smoothed_series(floor_rows: list[dict],
     return aligned
 
 
+
+_ROW_FIELDS = ("t", "x", "y", "floor", "ellipse_semi_major_m",
+               "ellipse_semi_minor_m", "ellipse_angle_deg",
+               "coverage")
+
+
+def _check_ellipse(row: dict, prefix: str, where: str) -> None:
+    """One row's ellipse fields, each present value sane.
+
+    A ``None`` axis is a degenerate geometry and stays legal
+    (the point plots grey); a present axis must be positive and
+    finite, the minor no wider than the major, and a present
+    angle finite — a negative axis drew a negative-radius
+    ellipse and a nan angle a nan transform before.
+    """
+    major = row.get(f"{prefix}semi_major_m")
+    minor = row.get(f"{prefix}semi_minor_m")
+    angle = row.get(f"{prefix}angle_deg")
+    if major is not None:
+        _check_positive(major, f"{where} {prefix}semi_major_m")
+    if minor is not None:
+        _check_positive(minor, f"{where} {prefix}semi_minor_m")
+    if major is not None and minor is not None and minor > major:
+        raise ValueError(
+            f"{where} {prefix}semi_minor_m ({minor!r}) cannot "
+            f"exceed {prefix}semi_major_m ({major!r})")
+    if angle is not None:
+        _check_finite_number(angle, f"{where} {prefix}angle_deg")
+
+
+def _check_drift(row: dict, where: str, beacon_ids: set) -> None:
+    """One row's drift alarms/classifications, when carried.
+
+    Absent keys are a track recorded without a monitor and stay
+    legal. A present list must be alarm/classification dicts
+    with unique beacon ids, a finite mean residual and a known
+    verdict — a duplicated alarm overwrote its twin in the
+    badge state, and an alarm for a beacon not on the map was
+    named in the legend with no badge to show for it.
+    """
+    alarms = row.get("drift_alarms")
+    if alarms is not None:
+        if not isinstance(alarms, (list, tuple)):
+            raise ValueError(
+                f"{where} drift_alarms must be a list: "
+                f"got {alarms!r}")
+        seen = set()
+        for alarm in alarms:
+            if not isinstance(alarm, dict):
+                raise ValueError(
+                    f"{where} drift alarm is not a dict: {alarm!r}")
+            beacon_id = alarm.get("id")
+            if not isinstance(beacon_id, str) or not beacon_id:
+                raise ValueError(
+                    f"{where} drift alarm id must be a non-empty "
+                    f"string: got {beacon_id!r}")
+            if beacon_id in seen:
+                raise ValueError(
+                    f"{where} has duplicate drift alarms for "
+                    f"beacon {beacon_id!r}")
+            seen.add(beacon_id)
+            if beacon_id not in beacon_ids:
+                raise ValueError(
+                    f"{where} drift alarm names beacon "
+                    f"{beacon_id!r}, which is not on the map")
+            if "mean_residual_db" not in alarm:
+                raise ValueError(
+                    f"{where} drift alarm for {beacon_id!r} has "
+                    f"no mean_residual_db")
+            _check_finite_number(
+                alarm["mean_residual_db"],
+                f"{where} drift alarm mean_residual_db")
+    classifications = row.get("drift_classifications")
+    if classifications is not None:
+        if not isinstance(classifications, (list, tuple)):
+            raise ValueError(
+                f"{where} drift_classifications must be a list: "
+                f"got {classifications!r}")
+        seen = set()
+        for entry in classifications:
+            if not isinstance(entry, dict):
+                raise ValueError(
+                    f"{where} drift classification is not a "
+                    f"dict: {entry!r}")
+            beacon_id = entry.get("id")
+            if not isinstance(beacon_id, str) or not beacon_id:
+                raise ValueError(
+                    f"{where} drift classification id must be a "
+                    f"non-empty string: got {beacon_id!r}")
+            if beacon_id in seen:
+                raise ValueError(
+                    f"{where} has duplicate drift classifications "
+                    f"for beacon {beacon_id!r}")
+            seen.add(beacon_id)
+            if entry.get("verdict") not in _VERDICTS:
+                raise ValueError(
+                    f"{where} drift verdict must be one of "
+                    f"{_VERDICTS}: got {entry.get('verdict')!r}")
+
+
+def _check_rows(rows, label: str, beacon_ids: set) -> list[dict]:
+    """Track rows whole, on the fields the overlay reads.
+
+    Every row is checked, not just the plotted floor's: a nan
+    position, a bool floor, nan coverage in the header, a
+    decreasing timestamp within a device (the S/E markers read
+    first/last as start/end) or a coverage that changes within
+    a device (the export writes one located share per device,
+    and the header reads it off the first row) rejects the
+    whole track before any SVG is built (v0.135.0). A missing
+    field is a ValueError naming it, not a KeyError mid-render.
+    """
+    if not isinstance(rows, (list, tuple)) or not rows:
+        raise ValueError(
+            f"{label} must be a non-empty list of track rows: "
+            f"got {rows!r}")
+    coverage_by_device: dict = {}
+    last_t_by_device: dict = {}
+    for index, row in enumerate(rows):
+        where = f"{label} row {index}"
+        if not isinstance(row, dict):
+            raise ValueError(f"{where} is not a dict: {row!r}")
+        for field in _ROW_FIELDS:
+            if field not in row:
+                raise ValueError(f"{where} has no {field!r} field")
+        _check_finite_number(row["t"], f"{where} t")
+        _check_finite_number(row["x"], f"{where} x")
+        _check_finite_number(row["y"], f"{where} y")
+        if (not isinstance(row["floor"], int)
+                or isinstance(row["floor"], bool)):
+            raise ValueError(
+                f"{where} floor must be an int: "
+                f"got {row['floor']!r}")
+        _check_finite_number(row["coverage"], f"{where} coverage")
+        if not 0.0 < row["coverage"] <= 1.0:
+            raise ValueError(
+                f"{where} coverage must be in (0, 1]: a located "
+                f"row means some of the walk was located, got "
+                f"{row['coverage']!r}")
+        device = row.get("device")
+        if device is not None and (
+                not isinstance(device, str) or not device):
+            raise ValueError(
+                f"{where} device must be a non-empty string or "
+                f"None: got {device!r}")
+        if coverage_by_device.setdefault(
+                device, row["coverage"]) != row["coverage"]:
+            raise ValueError(
+                f"{where} coverage ({row['coverage']!r}) differs "
+                f"from device {device!r}'s earlier rows "
+                f"({coverage_by_device[device]!r}): one device "
+                f"has one located share")
+        if row["t"] < last_t_by_device.get(device, row["t"]):
+            raise ValueError(
+                f"{where} t ({row['t']!r}) goes backwards for "
+                f"device {device!r} (previous "
+                f"{last_t_by_device[device]!r})")
+        last_t_by_device[device] = row["t"]
+        _check_ellipse(row, "ellipse_", where)
+        _check_ellipse(row, "smoothed_ellipse_", where)
+        _check_drift(row, where, beacon_ids)
+    return list(rows)
+
+
 def _project(x: float, y: float, scale: float,
              width_m: float, height_m: float) -> tuple[float, float]:
     """Ward metres to SVG pixels; y is flipped, so up stays up."""
@@ -639,11 +1012,34 @@ def render_map_overlay(rows: list[dict], beacons: list[Beacon],
     the chosen floor has no located points, when ``planner`` is
     asked for without a plan, when both heatmaps are asked for,
     or when a beacon in the layout has no forecast in the plan.
+    The whole input is validated first (v0.135.0): real beacons
+    with unique ids, positive finite ward dimensions, spacing
+    and sigma (checked even with both heatmaps off, so a bad
+    knob is never silently ignored), bool ``heatmap`` /
+    ``planner`` / ``drift``, an int ``floor``, a string
+    ``title``, a real DeploymentPlan, and every row — the raw
+    track's and the smoothed rows' — on the fields the overlay
+    reads, so a nan ward, nan coverage or ``drift="yes"``
+    renders no SVG instead of a plausible-looking lie.
     """
-    if not rows:
-        raise ValueError("cannot render a map overlay for an empty track")
-    if not beacons:
-        raise ValueError("cannot render a map overlay with no beacons")
+    beacons = _check_beacons(
+        beacons, 1, "cannot render a map overlay with no beacons")
+    _check_room(width_m, height_m)
+    _check_positive(heatmap_spacing, "heatmap_spacing")
+    _check_sigma(sigma_rssi_db)
+    for label, flag in (("heatmap", heatmap),
+                        ("planner", planner), ("drift", drift)):
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{label} must be a bool: got {flag!r}")
+    if floor is not None and (
+            not isinstance(floor, int)
+            or isinstance(floor, bool)):
+        raise ValueError(f"floor must be an int: got {floor!r}")
+    if title is not None and (
+            not isinstance(title, str) or not title.strip()):
+        raise ValueError(
+            f"title must be a non-empty string: got {title!r}")
     if planner and plan is None:
         raise ValueError(
             "a planner heatmap needs a deployment plan")
@@ -651,14 +1047,21 @@ def render_map_overlay(rows: list[dict], beacons: list[Beacon],
         raise ValueError(
             "the coverage heatmap and the planner heatmap cannot "
             "shade the same cells")
+    if heatmap or planner:
+        # The heatmap grid must fit the ward and triangulate,
+        # checked now rather than discovered mid-render.
+        _check_beacons(
+            beacons, 3,
+            "a heatmap overlay needs at least 3 beacons")
+        grid_points(width_m, height_m, heatmap_spacing)
     forecasts = None
     if plan is not None:
-        forecasts = {f.beacon_id: f for f in plan.forecasts}
-        missing = sorted({b.id for b in beacons} - set(forecasts))
-        if missing:
-            raise ValueError(
-                "no forecast in the plan for beacons: "
-                + ", ".join(missing))
+        forecasts = _check_plan(plan, beacons)
+    beacon_ids = {b.id for b in beacons}
+    rows = _check_rows(rows, "track", beacon_ids)
+    if smoothed_rows is not None:
+        smoothed_rows = _check_rows(
+            smoothed_rows, "smoothed track", beacon_ids)
     if floor is None:
         floor = _most_common_floor(rows)
     floor_rows = [row for row in rows if row["floor"] == floor]
@@ -1190,8 +1593,13 @@ def load_track_for_overlay(path: str) -> list[dict]:
 
     ``.json`` reads a ``export_track_json`` file, ``.csv`` a
     ``export_track_csv`` file; anything else raises ValueError
-    instead of guessing.
+    instead of guessing. A path that is not a non-empty string
+    or path-like is a ValueError too (v0.135.0), not a TypeError
+    from ``os.path``.
     """
+    if not isinstance(path, (str, os.PathLike)) or not os.fspath(path):
+        raise ValueError(
+            f"track path must be a non-empty path: got {path!r}")
     suffix = os.path.splitext(path)[1].lower()
     if suffix == ".json":
         return load_track_json(path)
@@ -1220,7 +1628,16 @@ def write_map_overlay(track_path: str, beacons: list[Beacon],
     degrades; ``drift`` marks the beacons alarming at the end of
     the track. With ``smoothed_rows`` — the rows of the smoothed
     export of the same track — each device's smoothed track is
-    drawn as a dashed series alongside its raw one."""
+    drawn as a dashed series alongside its raw one. The output
+    path is checked and the SVG fully rendered before the file
+    is opened (v0.135.0), so a rejected input leaves any
+    existing output file untouched — the write is atomic with
+    respect to validation."""
+    if (not isinstance(output_path, (str, os.PathLike))
+            or not os.fspath(output_path)):
+        raise ValueError(
+            f"output path must be a non-empty path: "
+            f"got {output_path!r}")
     svg = render_map_overlay(load_track_for_overlay(track_path),
                              beacons, width_m=width_m,
                              height_m=height_m, floor=floor,
