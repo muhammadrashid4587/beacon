@@ -555,6 +555,30 @@ bad point or row rejects the whole load, and the caller's
 rows and truths are never mutated — while an unfloored
 truth point, unnamed single-device rows and a legacy
 smoothed header without a method still load as before.
+The `MultiDeviceTracker` constructor and its `run_demo` got
+the same audit in v0.139.0: each device's engine and tracker
+are built lazily on its first reading, so bad configuration
+constructed fine and failed — or silently poisoned a track —
+on the first feed. A string layout (`"ABCD"` has length 4), a
+non-`Beacon` entry and a duplicated beacon id all
+constructed, a bool tunable read as 1 and a fractional
+`readmit_after` rode along, a bogus `filter` and a nan
+`floor_switch_confidence` raised only when the first device
+arrived, and a string `plan`/`drift_monitor` crashed on the
+first feed — as did a plan forecasting beacons the layout
+does not have or missing ones it does, and a drift monitor
+built from a different layout, verdicting against geometry
+the ward does not have. `run_demo` had the same holes plus
+its own: a string `drift_beacon` (`"A:12"`) crashed indexing
+it, a three-tuple crashed unpacking after the walks were
+simulated, a bool offset ran as +1 dB, `return_truths="yes"`
+returned truths, and `output_stream=None` printed the demo
+to stdout. Both now validate the whole input first and raise
+`ValueError` — the constructor eagerly, the demo before any
+walk is simulated or line printed, so a rejected demo writes
+nothing — while a tuple layout, int tunables,
+`filter="moving_average"`, a plan/monitor for exactly the
+layout's beacons and a list `drift_beacon` pair still run.
 
 Use it as a library:
 

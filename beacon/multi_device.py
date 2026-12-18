@@ -87,6 +87,126 @@ from .uncertainty import PositionUncertainty
 DEMO_DEVICES = ("tag-1", "tag-2")
 
 
+# --- MultiDeviceTracker / run_demo input audit (v0.139.0) ------
+# Following the multi-device load audit (v0.138.0): the tracker
+# constructor and the demo were the surfaces still taking their
+# input on trust, and because each device's engine/tracker is
+# built lazily on its first reading, most bad input constructed
+# fine and only failed — or silently poisoned a track — on the
+# first feed. A string ``beacons`` (``"ABCD"`` has length 4), a
+# non-Beacon entry and a duplicated id (one beacon voting twice
+# in every device's solve) all constructed; a bool tunable read
+# as 1 (``stale_after=True`` is a 1-second stale window, a bool
+# ``readmit_after`` is 1), a fractional ``readmit_after`` rode
+# along, a string tunable crashed with TypeError, a bogus
+# ``filter`` and a nan/out-of-range ``floor_switch_confidence``
+# raised only when the first device arrived, and a string
+# ``plan``/``drift_monitor`` crashed with AttributeError on the
+# first feed — as did a plan forecasting beacons the layout
+# does not have (flags for a phantom beacon on every position)
+# or missing ones (a beacon silently never flagged), and a
+# drift monitor built from a different layout (verdicts against
+# geometry the ward does not have). ``run_demo`` had the same
+# holes plus its own: a bool stale window ran, a string
+# ``drift_beacon`` (``"A:12"``) crashed with TypeError indexing
+# it, a three-tuple crashed unpacking after the walks were
+# simulated, a bool offset ran as +1 dB, ``return_truths="yes"``
+# returned truths, and ``output_stream=None`` printed the demo
+# to stdout instead of failing. Both surfaces now validate the
+# whole input first and raise ValueError — the constructor
+# eagerly, before any device exists, and the demo before any
+# walk is simulated or any line printed, so a rejected demo
+# writes nothing — while every shape the CLI and the library
+# legitimately pass still runs: a tuple layout, int tunables,
+# ``filter="moving_average"``, a plan/monitor for exactly the
+# layout's beacons, and a list ``drift_beacon`` pair.
+
+
+def _check_positive_finite(value, label: str) -> None:
+    _check_finite_number(value, label)
+    if value <= 0:
+        raise ValueError(
+            f"{label} must be positive and finite: got {value!r}")
+
+
+def _check_tracker_inputs(beacons, stale_after, dark_after,
+                          readmit_after, sigma_rssi_db, filter,
+                          floor_switch_confidence, plan,
+                          forecast_window_hours,
+                          drift_monitor) -> list[Beacon]:
+    """The tracker configuration whole, before any device exists.
+
+    Returns the layout as a fresh list, so mutating the caller's
+    list afterwards cannot rewrite a running tracker's ward.
+    """
+    if not isinstance(beacons, (list, tuple)):
+        raise ValueError(
+            f"beacons must be a list or tuple of Beacon: "
+            f"got {beacons!r}")
+    if len(beacons) < 3:
+        raise ValueError("positioning needs at least 3 beacons")
+    seen = set()
+    for beacon in beacons:
+        if not isinstance(beacon, Beacon):
+            raise ValueError(f"not a Beacon: {beacon!r}")
+        if beacon.id in seen:
+            raise ValueError(
+                f"duplicate beacon id {beacon.id!r}: one beacon "
+                f"cannot count twice in a layout")
+        seen.add(beacon.id)
+    _check_positive_finite(stale_after, "stale_after")
+    _check_positive_finite(dark_after, "dark_after")
+    if dark_after < stale_after:
+        raise ValueError(
+            f"dark_after ({dark_after}) must be at least "
+            f"stale_after ({stale_after}): a beacon still fresh "
+            "enough to localise from cannot count as dark")
+    if (not isinstance(readmit_after, int)
+            or isinstance(readmit_after, bool)
+            or readmit_after < 1):
+        raise ValueError(
+            f"readmit_after must be an int of at least 1: "
+            f"got {readmit_after!r}")
+    _check_positive_finite(sigma_rssi_db, "sigma_rssi_db")
+    if filter not in ("kalman", "moving_average"):
+        raise ValueError(
+            f"unknown filter: {filter!r} "
+            "(expected 'moving_average' or 'kalman')")
+    _check_finite_number(floor_switch_confidence,
+                         "floor_switch_confidence")
+    if not 0.0 < floor_switch_confidence <= 1.0:
+        raise ValueError(
+            "floor_switch_confidence must be in (0, 1]: "
+            f"got {floor_switch_confidence!r}")
+    if plan is not None:
+        if not isinstance(plan, DeploymentPlan):
+            raise ValueError(f"not a DeploymentPlan: {plan!r}")
+        forecast_ids = {f.beacon_id for f in plan.forecasts}
+        if forecast_ids != seen:
+            missing = sorted(seen - forecast_ids)
+            unknown = sorted(forecast_ids - seen)
+            raise ValueError(
+                "plan must forecast exactly the layout's beacons: "
+                f"missing {missing}, unknown {unknown}")
+    _check_positive_finite(forecast_window_hours,
+                           "forecast_window_hours")
+    if drift_monitor is not None:
+        if not isinstance(drift_monitor, DriftMonitor):
+            raise ValueError(
+                f"not a DriftMonitor: {drift_monitor!r}")
+        # The monitor predicts each beacon's RSSI from its own
+        # copy of the layout, so the same ids at different
+        # positions (or calibration) would verdict against
+        # geometry the ward does not have.
+        if drift_monitor._beacons != {b.id: b for b in beacons}:
+            raise ValueError(
+                "drift_monitor must be built from the same "
+                "beacons as the tracker: got "
+                f"{sorted(drift_monitor._beacons)} for layout "
+                f"{sorted(seen)}")
+    return list(beacons)
+
+
 class MultiDeviceTracker:
     """Track several devices at once on one beacon layout.
 
@@ -136,6 +256,18 @@ class MultiDeviceTracker:
     whole shift from one file; the rows are the same
     ``multi_track_rows`` rows the overlay and the replay group
     by device, so the file cannot disagree with them.
+
+    The configuration is validated whole at construction
+    (v0.139.0) and raises ValueError eagerly — a layout that is
+    not a list/tuple of at least three ``Beacon`` with unique
+    ids, a bool/string/non-finite tunable, a fractional
+    ``readmit_after``, an unknown ``filter``, a
+    ``floor_switch_confidence`` outside (0, 1], a ``plan`` that
+    is not a ``DeploymentPlan`` forecasting exactly the
+    layout's beacons, or a ``drift_monitor`` not built from
+    exactly those beacons — instead of constructing fine and
+    failing on the first device's first reading, which is when
+    each device's engine and tracker are built.
     """
 
     def __init__(self, beacons: list[Beacon],
@@ -149,33 +281,16 @@ class MultiDeviceTracker:
                  forecast_window_hours: float
                  = DEFAULT_FORECAST_WINDOW_HOURS,
                  drift_monitor: DriftMonitor | None = None):
-        if len(beacons) < 3:
-            raise ValueError("positioning needs at least 3 beacons")
-        # Eager, and finite (v0.128.0): the tunables used to be
-        # checked only when the first device's tracker was built,
-        # so a nan stale window constructed fine and poisoned
-        # the first track instead of failing here.
-        if not math.isfinite(stale_after) or stale_after <= 0:
-            raise ValueError(
-                "stale_after must be positive and finite")
-        if not math.isfinite(dark_after) or dark_after <= 0:
-            raise ValueError(
-                "dark_after must be positive and finite")
-        if dark_after < stale_after:
-            raise ValueError(
-                f"dark_after ({dark_after}) must be at least "
-                f"stale_after ({stale_after}): a beacon still fresh "
-                "enough to localise from cannot count as dark")
-        if readmit_after < 1:
-            raise ValueError("readmit_after must be at least 1")
-        if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
-            raise ValueError(
-                "sigma_rssi_db must be positive and finite")
-        if (not math.isfinite(forecast_window_hours)
-                or forecast_window_hours <= 0):
-            raise ValueError(
-                "forecast_window_hours must be positive and finite")
-        self.beacons = list(beacons)
+        # The whole configuration, eagerly (v0.128.0 for the
+        # finite tunables, v0.139.0 for the rest): each device's
+        # engine/tracker is built lazily on its first reading,
+        # so anything not checked here used to construct fine
+        # and fail — or silently poison a track — on the first
+        # feed instead of at the mistake.
+        self.beacons = _check_tracker_inputs(
+            beacons, stale_after, dark_after, readmit_after,
+            sigma_rssi_db, filter, floor_switch_confidence, plan,
+            forecast_window_hours, drift_monitor)
         self._stale_after = stale_after
         self._dark_after = dark_after
         self._readmit_after = readmit_after
@@ -494,13 +609,38 @@ def run_demo(stale_after: float, dark_after: float,
     feed order — so the caller can score the demo tracks with
     ``evaluate_multi_device_track``. A non-finite drift offset,
     or a drift beacon the ward does not have, is a ValueError
-    (v0.128.0) instead of a poisoned or silently healthy walk."""
-    if drift_beacon is not None and not math.isfinite(drift_beacon[1]):
-        raise ValueError("drift_beacon offset must be finite")
+    (v0.128.0) instead of a poisoned or silently healthy walk.
+    The whole input is validated before any walk is simulated
+    or any line printed (v0.139.0) — the tracker tunables, plan
+    and drift monitor to the constructor's standard, a
+    ``drift_beacon`` that is not an (id, finite offset) pair
+    naming a ward beacon, a non-bool ``return_truths``, and an
+    ``output_stream`` with no ``write`` (``None`` used to print
+    the demo to stdout) all raise ValueError and write nothing.
+    """
+    if not callable(getattr(output_stream, "write", None)):
+        raise ValueError(
+            f"output_stream must be a writable stream: "
+            f"got {output_stream!r}")
+    if not isinstance(return_truths, bool):
+        raise ValueError(
+            f"return_truths must be a bool: got {return_truths!r}")
     beacons = default_beacons()
-    if (drift_beacon is not None
-            and drift_beacon[0] not in {b.id for b in beacons}):
-        raise ValueError(f"unknown beacon: {drift_beacon[0]!r}")
+    if drift_beacon is not None:
+        if (not isinstance(drift_beacon, (list, tuple))
+                or len(drift_beacon) != 2):
+            raise ValueError(
+                f"drift_beacon must be an (id, offset_db) pair: "
+                f"got {drift_beacon!r}")
+        if drift_beacon[0] not in {b.id for b in beacons}:
+            raise ValueError(
+                f"unknown beacon: {drift_beacon[0]!r}")
+        _check_finite_number(drift_beacon[1],
+                             "drift_beacon offset")
+    _check_tracker_inputs(beacons, stale_after, dark_after,
+                          readmit_after, sigma_rssi_db, "kalman",
+                          0.6, plan, forecast_window_hours,
+                          drift_monitor)
     forward = simulate_walk(rectangular_walk(20.0, 12.0, 10), beacons,
                             noise_db=2.0, seed=7)
     reverse = simulate_walk(
