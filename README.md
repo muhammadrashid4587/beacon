@@ -476,6 +476,24 @@ whole plan, a rejected schedule builds no work order — while a
 never-reached milestone still reads `math.inf`, a dark beacon
 whose loss threshold was never crossed keeps an inf loss
 horizon, and a never-due swap still has no clock time.
+The placement advisor and the layout validator got the same
+audit in v0.134.0: a bool sigma scored at 1 dB, a float beacon
+count advised as that many beacons, `refine="yes"` rode on the
+advice, a duplicated beacon id double-counted one beacon in
+every ellipse, a nan worst-error limit validated every floor
+`ok` (no worst axis is above nan) while an inf limit never
+called a floor thin, and a bad room, spacing or margin was
+caught per floor and reported as `cannot_triangulate`,
+blaming collinear beacons for a caller error.
+`placement_uncertainty`/`score_layout`/`advise_placement`
+(and `LayoutScore`/`PlacementAdvice` themselves) and
+`validate_floor_layouts` (and `FloorLayoutVerdict`/
+`LayoutValidation`) now validate the whole input first and
+raise `ValueError` — one bad input rejects the whole layout,
+a rejected validation produces no verdict — while coincident
+or collinear beacons with distinct ids stay a geometry
+verdict, and a floor with two beacons still validates
+`cannot_triangulate`.
 
 Use it as a library:
 
@@ -1904,6 +1922,14 @@ the header prints the noise (`noise 4 dB`) and
 keeps its assumption. A noise that is not positive and finite
 is rejected — at zero the ellipse is undefined everywhere,
 which used to be misreported as a degenerate layout.
+Since v0.134.0 the whole placement input is validated first:
+real beacons with unique ids, an int beacon count, positive
+finite room/spacings/sigma, a room that fits both grids'
+margins, and a bool `refine` — a duplicated beacon no longer
+votes twice in every ellipse, and a hand-built `LayoutScore`
+or `PlacementAdvice` must be one a layout could have
+produced (no nan mean, no worst below the mean, advised
+spots P1..Pn inside the room).
 
 It prints each advised spot plus both score measures — mean
 and worst 95% semi-major axis, with the worst point's
@@ -2456,6 +2482,17 @@ noise that is not positive and finite is rejected (exit 2)
 instead of misreported as `cannot_triangulate` blaming
 collinear beacons, which is what the library did with a bad
 sigma before this version.
+Since v0.134.0 the whole validation input is checked before
+any floor is scored: a nan `max_worst_semi_major` used to
+validate every floor `ok` and an inf one never called a
+floor thin, a bool limit read as 1 m, duplicated beacon ids
+counted one beacon twice, and a bad room, spacing or margin
+was caught per floor and reported as `cannot_triangulate`
+— all now raise `ValueError`, including on a floor too thin
+to score, so the only `cannot_triangulate` left is a
+genuinely thin floor. Hand-built verdicts must agree with
+their score and warnings, and an empty `LayoutValidation`
+no longer reads `ok`.
 
 The check carries the same honest limits as the placement
 advisor: it assumes the log-distance path-loss model with the
@@ -2697,6 +2734,18 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   spots do not move, and a non-positive or non-finite noise
   is rejected instead of misreported as a degenerate
   layout.
+  The advisor was audited in v0.134.0:
+  `placement_uncertainty`/`score_layout`/`advise_placement`/
+  `LayoutScore`/`PlacementAdvice` validate the whole input —
+  unique real beacons, an int count, positive finite room,
+  spacings and sigma, both grids fitting the room, a bool
+  `refine`, a score whose worst is not below its mean and
+  whose degenerate count leaves a defined point, advised
+  spots P1..Pn distinct and inside the room — before any
+  layout is scored, so a rejected input raises `ValueError`
+  instead of a bool sigma scoring at 1 dB, a float count
+  advising as that many beacons, or a duplicated beacon
+  voting twice.
 - Live tracking mode (stream RSSI readings, emit a live position
   per reading) — done: `LiveTracker` wraps the engine, merges
   partial scans across beacons, ages out readings older than
@@ -2860,6 +2909,18 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   `thin` at 2.5 dB (worst 10.41 m), a bad noise exits 2
   instead of reading as `cannot_triangulate`, and
   `LayoutValidation.sigma_rssi_db` carries the assumption.
+  The validator was audited with the placement advisor in
+  v0.134.0: `validate_floor_layouts`/`FloorLayoutVerdict`/
+  `LayoutValidation` validate the whole input — unique real
+  beacons, a positive finite limit, room, spacing, margin
+  and sigma, verdicts whose status agrees with their score
+  and warnings, one verdict per floor in floor order —
+  before any floor is scored, so a nan limit no longer
+  validates every floor `ok`, a bad room/spacing/margin is
+  a caller error instead of a `cannot_triangulate` verdict
+  blaming the geometry, and an empty validation no longer
+  reads `ok`. Coincident/collinear geometry and two-beacon
+  floors still verdict as before.
 - Battery degradation (a beacon's RSSI as its battery drains) —
   done: `BatteryModel` drains a beacon's charge linearly
   (`drain_rate_per_hour`), weakens its RSSI with the square of

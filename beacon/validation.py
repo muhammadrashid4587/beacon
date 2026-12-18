@@ -29,11 +29,16 @@ placement advisor. A floor that validates ``ok`` still needs a
 walked survey and calibration before the numbers are trusted.
 """
 
-import math
 from dataclasses import dataclass
 
 from .beacon import Beacon
-from .placement import LayoutScore, score_layout
+from .fingerprint import grid_points
+from .placement import (LayoutScore, _check_beacons, _check_count,
+                        _check_positive, _check_room, _check_sigma,
+                        score_layout)
+from .rssi import _check_finite_number
+
+_STATUSES = ("ok", "thin", "cannot_triangulate")
 
 #: A floor whose worst 95% ellipse semi-major axis is above this
 #: is ``thin``: it triangulates, but some corner of the room is
@@ -65,6 +70,56 @@ class FloorLayoutVerdict:
     score: LayoutScore | None
     warnings: tuple[str, ...] = ()
 
+    def __post_init__(self):
+        # Validated at construction (v0.134.0): the status must
+        # agree with the score and warnings it carries — an
+        # ``ok`` verdict with no score (or with warnings), a
+        # ``thin`` one with nothing wrong, and a
+        # ``cannot_triangulate`` one carrying a score all used
+        # to build, and LayoutValidation.ok then read the
+        # status alone. ``ok`` also means no degenerate test
+        # point: validate_floor_layouts warns (and calls the
+        # floor thin) whenever one is undefined.
+        if (not isinstance(self.floor, int)
+                or isinstance(self.floor, bool)):
+            raise ValueError(
+                f"floor must be an int: got {self.floor!r}")
+        _check_count(self.n_beacons, "n_beacons", 1)
+        if self.status not in _STATUSES:
+            raise ValueError(
+                f"layout status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        if self.score is not None and not isinstance(
+                self.score, LayoutScore):
+            raise ValueError(f"not a LayoutScore: {self.score!r}")
+        if not isinstance(self.warnings, (list, tuple)) or any(
+                not isinstance(w, str) or not w.strip()
+                for w in self.warnings):
+            raise ValueError(
+                f"warnings must be non-empty strings: "
+                f"got {self.warnings!r}")
+        object.__setattr__(self, "warnings", tuple(self.warnings))
+        if self.status == "cannot_triangulate":
+            if self.score is not None or not self.warnings:
+                raise ValueError(
+                    "a cannot_triangulate verdict has no score "
+                    "and says why in its warnings")
+        else:
+            if self.n_beacons < 3 or self.score is None:
+                raise ValueError(
+                    f"a {self.status} verdict triangulates: it "
+                    f"needs at least 3 beacons and a score")
+            if self.status == "ok" and (
+                    self.warnings
+                    or self.score.degenerate_points):
+                raise ValueError(
+                    "an ok verdict has no warnings and no "
+                    "degenerate test points")
+            if self.status == "thin" and not self.warnings:
+                raise ValueError(
+                    "a thin verdict says what is thin in its "
+                    "warnings")
+
 
 @dataclass(frozen=True)
 class LayoutValidation:
@@ -82,6 +137,30 @@ class LayoutValidation:
     verdicts: tuple[FloorLayoutVerdict, ...]
     sigma_rssi_db: float = 2.0
 
+    def __post_init__(self):
+        # Validated at construction (v0.134.0): verdicts are a
+        # non-empty floor-ordered tuple with one verdict per
+        # floor — an empty validation used to read ``ok`` (all()
+        # of nothing) and a duplicated floor carried two
+        # verdicts by_floor could only ever return the first of.
+        if (not isinstance(self.verdicts, (list, tuple))
+                or not self.verdicts):
+            raise ValueError(
+                f"layout validation needs at least one verdict: "
+                f"got {self.verdicts!r}")
+        floors = []
+        for verdict in self.verdicts:
+            if not isinstance(verdict, FloorLayoutVerdict):
+                raise ValueError(
+                    f"not a FloorLayoutVerdict: {verdict!r}")
+            floors.append(verdict.floor)
+        if floors != sorted(floors) or len(set(floors)) != len(floors):
+            raise ValueError(
+                f"verdicts must be one per floor, in floor "
+                f"order: got floors {floors}")
+        object.__setattr__(self, "verdicts", tuple(self.verdicts))
+        _check_sigma(self.sigma_rssi_db)
+
     @property
     def ok(self) -> bool:
         return all(v.status == "ok" for v in self.verdicts)
@@ -91,6 +170,9 @@ class LayoutValidation:
         return [w for v in self.verdicts for w in v.warnings]
 
     def by_floor(self, floor: int) -> FloorLayoutVerdict | None:
+        if not isinstance(floor, int) or isinstance(floor, bool):
+            raise ValueError(
+                f"floor must be an int: got {floor!r}")
         for verdict in self.verdicts:
             if verdict.floor == floor:
                 return verdict
@@ -118,21 +200,33 @@ def validate_floor_layouts(
     defined uncertainty, is ``cannot_triangulate``; a floor
     whose worst 95% ellipse semi-major axis exceeds
     ``max_worst_semi_major`` is ``thin``; the rest are ``ok``.
-    Raises ValueError for no beacons, non-positive dimensions,
-    a non-positive limit, or a ``sigma_rssi_db`` that is not
-    positive and finite — checked up front, before any floor is
-    scored, so a bad noise is a caller error and never a
-    ``cannot_triangulate`` verdict blaming the geometry.
+    Raises ValueError for no beacons, duplicated beacon ids,
+    or dimensions, a limit, spacing, margin or
+    ``sigma_rssi_db`` that are not positive finite numbers
+    (margin may be 0) — the whole input is validated before
+    any floor is scored (v0.134.0), so a bad input is a caller
+    error and never a verdict: a nan limit used to validate
+    every floor ``ok`` (no worst axis is above nan), an inf
+    limit never called a floor thin, and a bad room, spacing
+    or margin was caught per floor and reported as
+    ``cannot_triangulate``, blaming collinear beacons. The
+    only ``cannot_triangulate`` left is a genuinely thin
+    floor: fewer than three beacons, or a geometry with no
+    defined test point.
     """
-    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
-        raise ValueError(
-            "sigma_rssi_db must be positive and finite")
-    if not beacons:
-        raise ValueError("validating a layout needs at least one beacon")
-    if width <= 0 or height <= 0:
-        raise ValueError("width and height must be positive")
-    if max_worst_semi_major <= 0:
-        raise ValueError("max_worst_semi_major must be positive")
+    beacons = _check_beacons(
+        beacons, 1, "validating a layout needs at least one beacon")
+    _check_room(width, height)
+    _check_positive(max_worst_semi_major, "max_worst_semi_major")
+    _check_positive(test_spacing, "test_spacing")
+    _check_finite_number(margin, "margin")
+    if margin < 0:
+        raise ValueError(f"margin must not be negative: got {margin!r}")
+    _check_sigma(sigma_rssi_db)
+    # The test grid itself, up front: a margin that leaves no
+    # test point rejects the whole building, including floors
+    # too thin to score, instead of surfacing per floor.
+    grid_points(width, height, test_spacing, margin)
 
     by_floor: dict[int, list[Beacon]] = {}
     for beacon in beacons:

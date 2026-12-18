@@ -42,7 +42,87 @@ from dataclasses import dataclass
 
 from .beacon import Beacon
 from .fingerprint import grid_points
+from .rssi import _check_finite_number
 from .uncertainty import PositionUncertainty, estimate_uncertainty
+
+_OBJECTIVES = ("mean", "worst")
+
+
+# --- Placement / layout-validation input audit (v0.134.0) ----------
+# Following the deployment/schedule audit (v0.133.0): the surfaces
+# that advise where to mount beacons and validate a floor's layout
+# took theirs on trust. A bool sigma scored at 1 dB, a float beacon
+# count advised as that many beacons, ``refine="yes"`` refined and
+# rode on the advice, a duplicated beacon id double-counted one
+# beacon's geometry in every ellipse, a string crashed with
+# TypeError/AttributeError far from the mistake, and hand-built
+# scores/advice could claim a nan mean, a worst below the mean, or
+# more degenerate points than the grid holds. In validation.py the
+# same trust was worse: a nan worst-error limit validated every
+# floor ``ok`` (nan compares False to everything, so no floor was
+# ever above it), and a bad room/spacing/margin was caught by the
+# per-floor ``except ValueError`` and reported as
+# ``cannot_triangulate``, blaming collinear beacons for a caller
+# error. Every surface now validates the whole input first and
+# raises ValueError, so the only ValueError left inside scoring is
+# a genuinely degenerate geometry. Coincident/collinear beacons
+# with distinct ids stay a geometry verdict, not a caller error.
+
+
+def _check_sigma(sigma_rssi_db: float) -> None:
+    if (not isinstance(sigma_rssi_db, (int, float))
+            or isinstance(sigma_rssi_db, bool)
+            or not math.isfinite(sigma_rssi_db)
+            or sigma_rssi_db <= 0):
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite: "
+            f"got {sigma_rssi_db!r}")
+
+
+def _check_positive(value, label: str) -> None:
+    _check_finite_number(value, label)
+    if value <= 0:
+        raise ValueError(f"{label} must be positive: got {value!r}")
+
+
+def _check_room(width, height) -> None:
+    _check_positive(width, "width")
+    _check_positive(height, "height")
+
+
+def _check_beacons(beacons, minimum: int, need: str) -> list[Beacon]:
+    """The beacon list whole: real beacons, unique ids, enough.
+
+    A duplicated id used to double-count that beacon in every
+    ellipse (the same physical beacon cannot vote twice), and a
+    non-beacon crashed with AttributeError inside the scoring
+    loop, where score_layout's degenerate-geometry handler could
+    not tell it from a collinear layout.
+    """
+    if not isinstance(beacons, (list, tuple)):
+        raise ValueError(
+            f"beacons must be a list or tuple of Beacon: "
+            f"got {beacons!r}")
+    if len(beacons) < minimum:
+        raise ValueError(need)
+    seen = set()
+    for beacon in beacons:
+        if not isinstance(beacon, Beacon):
+            raise ValueError(f"not a Beacon: {beacon!r}")
+        if beacon.id in seen:
+            raise ValueError(
+                f"duplicate beacon id {beacon.id!r}: one beacon "
+                f"cannot count twice in a layout")
+        seen.add(beacon.id)
+    return list(beacons)
+
+
+def _check_count(value, label: str, minimum: int) -> None:
+    if (not isinstance(value, int) or isinstance(value, bool)
+            or value < minimum):
+        raise ValueError(
+            f"{label} must be an int of at least {minimum}: "
+            f"got {value!r}")
 
 
 @dataclass(frozen=True)
@@ -63,6 +143,43 @@ class LayoutScore:
     worst_point: tuple[float, float] | None
     degenerate_points: int
     n_points: int
+
+    def __post_init__(self):
+        # Validated at construction (v0.134.0): a hand-built score
+        # could claim a nan mean, a worst below its own mean, or
+        # more degenerate points than the grid holds, and the
+        # placement ranking and layout validator then planned
+        # from a score no layout could have produced.
+        _check_positive(self.mean_semi_major, "mean_semi_major")
+        _check_positive(self.worst_semi_major, "worst_semi_major")
+        if self.worst_semi_major < self.mean_semi_major:
+            raise ValueError(
+                f"worst_semi_major ({self.worst_semi_major!r}) "
+                f"cannot be below mean_semi_major "
+                f"({self.mean_semi_major!r})")
+        if (not isinstance(self.worst_point, (list, tuple))
+                or len(self.worst_point) != 2):
+            raise ValueError(
+                f"worst_point must be an (x, y) pair: "
+                f"got {self.worst_point!r}")
+        _check_finite_number(self.worst_point[0], "worst_point x")
+        _check_finite_number(self.worst_point[1], "worst_point y")
+        object.__setattr__(
+            self, "worst_point", tuple(self.worst_point))
+        _check_count(self.n_points, "n_points", 1)
+        _check_count(self.degenerate_points, "degenerate_points", 0)
+        if self.degenerate_points >= self.n_points:
+            raise ValueError(
+                f"degenerate_points ({self.degenerate_points}) "
+                f"must leave at least one defined point of "
+                f"n_points ({self.n_points}): a layout with no "
+                f"defined point has no score")
+        if (self.n_points - self.degenerate_points == 1
+                and self.mean_semi_major != self.worst_semi_major):
+            raise ValueError(
+                "with one defined test point the mean is that "
+                "point's axis, so mean_semi_major must equal "
+                "worst_semi_major")
 
 
 @dataclass(frozen=True)
@@ -89,11 +206,45 @@ class PlacementAdvice:
     refined: bool = False
     sigma_rssi_db: float = 2.0
 
-
-def _check_sigma(sigma_rssi_db: float) -> None:
-    if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
-        raise ValueError(
-            "sigma_rssi_db must be positive and finite")
+    def __post_init__(self):
+        # Validated at construction (v0.134.0): the beacons are
+        # the advised spots in order (ids P1..Pn, distinct spots
+        # inside the room), the score is a real LayoutScore, and
+        # the objective/refined/sigma the advice claims are the
+        # ones it was picked under — ``refine="yes"`` used to
+        # ride on the advice as its ``refined`` flag.
+        beacons = _check_beacons(
+            self.beacons, 3,
+            "placement advice needs at least 3 beacons")
+        _check_room(self.width, self.height)
+        spots = set()
+        for index, beacon in enumerate(beacons):
+            if beacon.id != f"P{index + 1}":
+                raise ValueError(
+                    f"advised beacons are P1..Pn in placement "
+                    f"order: beacon {index + 1} is {beacon.id!r}")
+            if not (0 <= beacon.x <= self.width
+                    and 0 <= beacon.y <= self.height):
+                raise ValueError(
+                    f"advised beacon {beacon.id!r} at "
+                    f"({beacon.x!r}, {beacon.y!r}) is outside the "
+                    f"{self.width!r} x {self.height!r} m room")
+            if beacon.position in spots:
+                raise ValueError(
+                    f"advised beacons share the spot "
+                    f"{beacon.position!r}")
+            spots.add(beacon.position)
+        object.__setattr__(self, "beacons", beacons)
+        if not isinstance(self.score, LayoutScore):
+            raise ValueError(f"not a LayoutScore: {self.score!r}")
+        if self.objective not in _OBJECTIVES:
+            raise ValueError(
+                f"objective must be 'mean' or 'worst', not "
+                f"{self.objective!r}")
+        if not isinstance(self.refined, bool):
+            raise ValueError(
+                f"refined must be a bool: got {self.refined!r}")
+        _check_sigma(self.sigma_rssi_db)
 
 
 def placement_uncertainty(beacons: list[Beacon], x: float, y: float,
@@ -107,9 +258,16 @@ def placement_uncertainty(beacons: list[Beacon], x: float, y: float,
     RSSI noise ``sigma_rssi_db`` in dB (default 2.0, matching the
     simulator's default noise). Each beacon contributes with its
     own path-loss exponent. Raises ValueError for fewer than
-    three beacons, a degenerate geometry, or a non-positive or
-    non-finite ``sigma_rssi_db``.
+    three beacons, duplicated beacon ids, a non-finite point, a
+    degenerate geometry, or a ``sigma_rssi_db`` that is not a
+    positive finite number — the whole input is validated first
+    (v0.134.0), so a bool point/sigma no longer reads as 1 and a
+    duplicated beacon no longer votes twice.
     """
+    beacons = _check_beacons(
+        beacons, 3, "placement uncertainty needs at least 3 beacons")
+    _check_finite_number(x, "x")
+    _check_finite_number(y, "y")
     _check_sigma(sigma_rssi_db)
     positions = [b.position for b in beacons]
     distances = [math.hypot(x - b.x, y - b.y) for b in beacons]
@@ -130,19 +288,22 @@ def score_layout(beacons: list[Beacon], width: float, height: float,
     :func:`placement_uncertainty`. Points where the ellipse is
     undefined are counted in ``degenerate_points`` and left out
     of the mean and worst figures. Raises ValueError for fewer
-    than three beacons, non-positive or non-finite dimensions,
-    or a non-positive or non-finite ``sigma_rssi_db`` — checked
-    up front, so a bad noise is not misreported as a degenerate
-    layout (every test point's ellipse is undefined at zero
-    noise).
+    than three beacons, duplicated beacon ids, dimensions,
+    spacing, margin or ``sigma_rssi_db`` that are not positive
+    finite numbers (margin may be 0), or a margin that leaves
+    no test point — the whole input is validated before any
+    point is scored (v0.134.0), so a bad input is never counted
+    as degenerate points, and the only ValueError inside the
+    loop is a genuinely undefined ellipse.
     """
+    beacons = _check_beacons(
+        beacons, 3, "scoring a layout needs at least 3 beacons")
+    _check_room(width, height)
+    _check_positive(test_spacing, "test_spacing")
+    _check_finite_number(margin, "margin")
+    if margin < 0:
+        raise ValueError(f"margin must not be negative: got {margin!r}")
     _check_sigma(sigma_rssi_db)
-    if len(beacons) < 3:
-        raise ValueError("scoring a layout needs at least 3 beacons")
-    if (not math.isfinite(width) or not math.isfinite(height)
-            or width <= 0 or height <= 0):
-        raise ValueError(
-            "width and height must be positive and finite")
     points = grid_points(width, height, test_spacing, margin)
     semi_majors: list[float] = []
     worst_point: tuple[float, float] | None = None
@@ -225,25 +386,35 @@ def advise_placement(width: float, height: float, n_beacons: int,
     improve the objective, until no single move does — because
     the greedy pass never moves a placed beacon and its first two
     placements are by spread, not by the ellipse. Raises
-    ValueError for fewer than three beacons, non-positive or
-    non-finite dimensions, non-positive spacings, an unknown objective, or more beacons
-    than candidate spots, or a non-positive or non-finite
-    ``sigma_rssi_db``.
+    ValueError for a beacon count that is not an int of at
+    least three, dimensions/spacings/``sigma_rssi_db`` that are
+    not positive finite numbers, a room too small for either
+    grid's margin, an unknown objective, a non-bool ``refine``,
+    or more beacons than candidate spots — the whole input is
+    validated before the greedy pass (v0.134.0), so a float
+    count no longer advises as that many beacons and
+    ``refine="yes"`` no longer rides on the advice.
     """
-    _check_sigma(sigma_rssi_db)
+    _check_room(width, height)
+    if not isinstance(n_beacons, int) or isinstance(n_beacons, bool):
+        raise ValueError(
+            f"n_beacons must be an int: got {n_beacons!r}")
     if n_beacons < 3:
         raise ValueError("placement needs at least 3 beacons")
-    if (not math.isfinite(width) or not math.isfinite(height)
-            or width <= 0 or height <= 0):
-        raise ValueError(
-            "width and height must be positive and finite")
-    if candidate_spacing <= 0 or test_spacing <= 0:
-        raise ValueError("spacings must be positive")
-    if objective not in ("mean", "worst"):
+    _check_positive(candidate_spacing, "candidate_spacing")
+    _check_positive(test_spacing, "test_spacing")
+    _check_sigma(sigma_rssi_db)
+    if objective not in _OBJECTIVES:
         raise ValueError(
             f"objective must be 'mean' or 'worst', not {objective!r}")
+    if not isinstance(refine, bool):
+        raise ValueError(f"refine must be a bool: got {refine!r}")
     candidates = grid_points(width, height, candidate_spacing,
                              margin=1.0)
+    # The test grid too, up front: a room that fits candidate
+    # spots but no test point is a caller error, not a discovery
+    # halfway through the greedy pass.
+    grid_points(width, height, test_spacing, margin=0.5)
     if n_beacons > len(candidates):
         raise ValueError(
             f"{n_beacons} beacons need at least {n_beacons} candidate "
