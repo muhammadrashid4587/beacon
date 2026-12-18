@@ -600,6 +600,25 @@ line printed, so a rejected demo writes nothing — while int
 tunables, a plan/monitor for exactly the engine's beacons, a
 list `rewalk_of`, an int drain and a list `drift_beacon` pair
 still run.
+The `PositioningEngine` constructor got the same audit in
+v0.141.0: a string layout (`"ABCD"` has length 4), a dict or
+None layout and a non-`Beacon` entry crashed with
+AttributeError/TypeError, a duplicated beacon id silently
+overwrote the earlier beacon in the id dict — three beacons
+with a repeated id constructed an engine holding two, below
+the minimum it had just checked — a bool `path_loss_exponent`
+estimated at n=1, an inf one pinned every distance to 1 m and
+the estimate to the ward centre, a string/zero/negative one
+only failed inside the first estimate, a bool `filter_window`
+read as a window of 1, a fractional or string one crashed
+inside the moving-average filter, any window rode along
+unchecked under the Kalman filter (which never reads it), and
+a bool `floor_switch_confidence` read as 1.0 while a string
+one crashed with TypeError. The constructor now validates the
+whole input first and raises `ValueError` before any state
+exists, while a tuple layout, an int exponent, an int
+confidence of 1 and a valid window under either filter still
+construct and estimate.
 
 Use it as a library:
 

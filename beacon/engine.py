@@ -26,13 +26,94 @@ from .beacon import Beacon
 from .filter import KalmanFilter, MovingAverageFilter
 from .floors import (DEFAULT_FLOOR_SWITCH_CONFIDENCE, FloorEstimate,
                      Position, estimate_floor as _vote_floor)
-from .rssi import _check_rssi, rssi_to_distance
+from .rssi import _check_finite_number, _check_rssi, rssi_to_distance
 from .trilateration import trilaterate
 from .uncertainty import PositionUncertainty, estimate_uncertainty
 
 
+# --- PositioningEngine constructor input audit (v0.141.0) ---------
+# Following the LiveTracker audit (v0.140.0): the engine every
+# tracker wraps still took its configuration on trust. A string
+# layout (``"ABCD"`` has length 4), a dict layout, a None layout
+# and a non-``Beacon`` entry crashed with AttributeError/TypeError,
+# and a duplicated beacon id silently overwrote the earlier beacon
+# in the id dict — three beacons with a repeated id constructed an
+# engine holding two, below the minimum it had just checked. A
+# bool ``path_loss_exponent`` estimated at n=1, an inf one pinned
+# every distance to 1 m (the ward centre), a string/zero/negative
+# one constructed fine and only failed inside the first estimate,
+# a bool ``filter_window`` read as a window of 1, a fractional or
+# string one crashed inside the moving-average filter, and any
+# window at all rode along unchecked under the Kalman filter,
+# which never reads it. A bool ``floor_switch_confidence`` read as
+# 1.0 and a string one crashed with TypeError. The constructor now
+# validates the whole input first and raises ValueError before any
+# state exists, while every shape the library legitimately passes
+# still constructs: a tuple layout, an int exponent, an int
+# confidence of 1, and a valid window under either filter.
+
+
+def _check_engine_inputs(beacons, path_loss_exponent, filter_window,
+                         filter, floor_switch_confidence) -> list:
+    """The engine configuration whole, before any state exists.
+
+    Returns the layout as a fresh list, so mutating the caller's
+    list afterwards cannot rewrite a running engine's beacons.
+    """
+    if not isinstance(beacons, (list, tuple)):
+        raise ValueError(
+            f"beacons must be a list or tuple of Beacon: "
+            f"got {beacons!r}")
+    if len(beacons) < 3:
+        raise ValueError("positioning needs at least 3 beacons")
+    seen = set()
+    for beacon in beacons:
+        if not isinstance(beacon, Beacon):
+            raise ValueError(f"not a Beacon: {beacon!r}")
+        if beacon.id in seen:
+            raise ValueError(
+                f"duplicate beacon id {beacon.id!r}: one beacon "
+                f"cannot count twice in a layout")
+        seen.add(beacon.id)
+    if path_loss_exponent is not None:
+        _check_finite_number(path_loss_exponent,
+                             "path_loss_exponent")
+        if path_loss_exponent <= 0:
+            raise ValueError(
+                f"path_loss_exponent must be positive: "
+                f"got {path_loss_exponent!r}")
+    if (not isinstance(filter_window, int)
+            or isinstance(filter_window, bool)
+            or filter_window < 1):
+        raise ValueError(
+            f"filter_window must be an int of at least 1: "
+            f"got {filter_window!r}")
+    if filter not in ("kalman", "moving_average"):
+        raise ValueError(
+            f"unknown filter: {filter!r} "
+            "(expected 'moving_average' or 'kalman')")
+    _check_finite_number(floor_switch_confidence,
+                         "floor_switch_confidence")
+    if not 0.0 < floor_switch_confidence <= 1.0:
+        raise ValueError(
+            "floor_switch_confidence must be in (0, 1]: "
+            f"got {floor_switch_confidence!r}")
+    return list(beacons)
+
+
 class PositioningEngine:
-    """Estimate a device's position from RSSI observations."""
+    """Estimate a device's position from RSSI observations.
+
+    The configuration is validated whole at construction
+    (v0.141.0) and raises ValueError eagerly — the layout must be
+    a list or tuple of at least three ``Beacon`` with unique ids,
+    ``path_loss_exponent`` (when given) a finite positive number,
+    ``filter_window`` an int of at least 1 under either filter,
+    ``filter`` one of ``"kalman"``/``"moving_average"``, and
+    ``floor_switch_confidence`` a finite number in (0, 1] — so a
+    bad configuration fails where it was made instead of crashing
+    or silently estimating from a different ward on first use.
+    """
 
     def __init__(self, beacons: list[Beacon],
                  path_loss_exponent: float | None = None,
@@ -40,8 +121,9 @@ class PositioningEngine:
                  filter: str = "kalman",
                  floor_switch_confidence: float =
                  DEFAULT_FLOOR_SWITCH_CONFIDENCE):
-        if len(beacons) < 3:
-            raise ValueError("positioning needs at least 3 beacons")
+        beacons = _check_engine_inputs(
+            beacons, path_loss_exponent, filter_window, filter,
+            floor_switch_confidence)
         self.beacons = {b.id: b for b in beacons}
         # None means "use each beacon's own calibrated exponent".
         # Passing a value overrides every beacon (the pre-calibration
@@ -52,15 +134,8 @@ class PositioningEngine:
         self.filter = filter
         if filter == "moving_average":
             self._filter = MovingAverageFilter(window=filter_window)
-        elif filter == "kalman":
-            self._filter = KalmanFilter()
         else:
-            raise ValueError(
-                f"unknown filter: {filter!r} "
-                "(expected 'moving_average' or 'kalman')")
-        if not 0.0 < floor_switch_confidence <= 1.0:
-            raise ValueError(
-                "floor_switch_confidence must be in (0, 1]")
+            self._filter = KalmanFilter()
         self.floor_switch_confidence = floor_switch_confidence
         # The floor the device is currently believed to be on, or
         # None before the first observation. A single-floor building
