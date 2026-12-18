@@ -673,6 +673,26 @@ a track row already meets, and raise `ValueError` before any
 outcome exists, while int numbers, None optional evidence, a
 zero-sample unheard verdict and a non-sag first verdict
 still confirm, refute or read inconclusive as before.
+`KalmanFilter.update`'s per-step noise overrides got the
+same audit in v0.145.0: a bool `measurement_noise` read as
+1.0, a nan or inf one passed the positivity comparison and
+poisoned the state, the history and every smoothed position
+after it to nan, a string or list one crashed with TypeError
+and an int too large to convert crashed with OverflowError,
+and the covariance override was the same hole — a bool or
+inf diagonal read as a variance (inf poisoning the track to
+nan), a string entry crashed in the determinant, a scalar
+covariance crashed on `len()`, a huge near-singular
+covariance overflowed squaring its off-diagonal, and a
+genuinely positive-definite tiny one (`[[1e-200, 0], [0,
+1e-200]]`) was rejected because its determinant underflowed
+to 0.0. Both overrides are now validated whole — including
+the one that loses when both are given, so the error names
+the one that is actually bad — before any state or history
+is touched, so a rejected step leaves the filter exactly as
+it was, while an int or tiny scalar noise, a tuple covariance
+with int entries, a negative off-diagonal and a tiny
+diagonal covariance still update.
 
 Use it as a library:
 

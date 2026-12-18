@@ -203,6 +203,99 @@ def _check_kalman_inputs(process_noise, measurement_noise) -> None:
     _check_noise(measurement_noise, "measurement_noise")
 
 
+# --- KalmanFilter.update per-step noise audit (v0.145.0) --------
+# The constructor noises were audited in v0.143.0, but the
+# per-step overrides in ``update`` were still compared, not
+# checked: a bool ``measurement_noise`` read as 1.0, a nan or
+# inf one passed the positivity comparison and poisoned the
+# state, the history and every smoothed position after it to
+# nan, a string/list one crashed with TypeError and an int too
+# large to convert crashed with OverflowError. The covariance
+# override was the same shape of hole: a bool or inf diagonal
+# read as a variance (inf poisoning the track to nan), a
+# string entry crashed in the determinant, a scalar covariance
+# crashed on ``len()``, an int too large to convert crashed
+# with OverflowError, a huge near-singular covariance
+# overflowed squaring its off-diagonal, and a genuinely
+# positive-definite tiny one ([[1e-200, 0], [0, 1e-200]]) was
+# rejected because its determinant underflowed to 0.0. Both
+# overrides are now validated whole — including the one that
+# loses when both are given — before any state or history is
+# touched, so a rejected step leaves the filter exactly as it
+# was, while an int or tiny scalar noise, a tuple covariance
+# with int entries and a tiny diagonal covariance still update.
+
+
+def _check_measurement_covariance(covariance) -> list[list[float]]:
+    """One per-step measurement covariance, whole: a symmetric
+    positive-definite 2x2 matrix of finite numbers, returned
+    as floats. Positive-definiteness is read as a correlation
+    magnitude below 1 rather than a raw determinant, so a tiny
+    covariance is not rejected by determinant underflow and a
+    huge near-singular one is not crashed by overflow."""
+    if (not isinstance(covariance, (list, tuple))
+            or len(covariance) != 2
+            or any(not isinstance(row, (list, tuple))
+                   or len(row) != 2 for row in covariance)):
+        raise ValueError(
+            "measurement_covariance must be a symmetric "
+            f"2x2 matrix: got {covariance!r}")
+    entries = []
+    for row in covariance:
+        checked_row = []
+        for value in row:
+            if (not isinstance(value, (int, float))
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    "measurement_covariance entries must be "
+                    f"finite numbers: got {value!r}")
+            try:
+                finite = math.isfinite(value)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise ValueError(
+                    "measurement_covariance entries must be "
+                    f"finite numbers: got {value!r}")
+            checked_row.append(float(value))
+        entries.append(checked_row)
+    if entries[0][1] != entries[1][0]:
+        raise ValueError(
+            "measurement_covariance must be a symmetric "
+            f"2x2 matrix: got {covariance!r}")
+    if (entries[0][0] <= 0.0 or entries[1][1] <= 0.0
+            or abs(entries[0][1] / math.sqrt(entries[0][0])
+                   / math.sqrt(entries[1][1])) >= 1.0):
+        raise ValueError(
+            "measurement_covariance must be positive "
+            f"definite: got {covariance!r}")
+    return entries
+
+
+def _check_step_noise(measurement_noise,
+                      measurement_covariance) -> list[list[float]] | None:
+    """The per-step noise override whole, before any state or
+    history is touched: both overrides are validated even
+    when both are given (so the error names the one that is
+    actually bad), then the both-given conflict is raised.
+    Returns this step's R matrix, or None for the
+    constructor's."""
+    step_r = None
+    if measurement_noise is not None:
+        _check_noise(measurement_noise, "measurement_noise")
+        step_r = [[float(measurement_noise), 0.0],
+                  [0.0, float(measurement_noise)]]
+    if measurement_covariance is not None:
+        covariance_r = _check_measurement_covariance(
+            measurement_covariance)
+        if step_r is not None:
+            raise ValueError(
+                "measurement_noise and measurement_covariance "
+                "cannot both be given")
+        step_r = covariance_r
+    return step_r
+
+
 class MovingAverageFilter:
     """Moving average over the last ``window`` (x, y) estimates.
 
@@ -324,8 +417,9 @@ class KalmanFilter:
         a step whose live estimate is geometrically weak is fed
         with a larger variance, so the filter leans harder on
         its velocity model there, and a geometrically strong
-        step with a smaller one. It must be positive when
-        given; the constructor's value is used when it is not.
+        step with a smaller one. It must be a finite positive
+        number when given; the constructor's value is used
+        when it is not.
 
         ``measurement_covariance`` is instead the full 2x2
         measurement covariance for this step — the live
@@ -333,40 +427,20 @@ class KalmanFilter:
         :func:`beacon.uncertainty.ellipse_covariance`) — so
         the filter can trust a step more along its strong axis
         than its weak one. It must be a symmetric
-        positive-definite 2x2 matrix; it cannot be given
-        together with ``measurement_noise``. A diagonal
-        covariance with equal entries is exactly the scalar
-        override with that variance.
+        positive-definite 2x2 matrix of finite numbers; it
+        cannot be given together with ``measurement_noise``.
+        A diagonal covariance with equal entries is exactly
+        the scalar override with that variance.
+
+        Both overrides are validated whole before any state
+        or history is touched (v0.145.0), so a rejected step
+        leaves the filter exactly as it was instead of
+        poisoning it to nan.
         """
-        if (measurement_noise is not None
-                and measurement_covariance is not None):
-            raise ValueError(
-                "measurement_noise and measurement_covariance "
-                "cannot both be given")
-        if (measurement_noise is not None
-                and measurement_noise <= 0.0):
-            raise ValueError("measurement_noise must be positive")
-        if measurement_covariance is not None:
-            if (len(measurement_covariance) != 2
-                    or len(measurement_covariance[0]) != 2
-                    or len(measurement_covariance[1]) != 2
-                    or measurement_covariance[0][1]
-                    != measurement_covariance[1][0]):
-                raise ValueError(
-                    "measurement_covariance must be a symmetric "
-                    "2x2 matrix")
-            if (measurement_covariance[0][0] <= 0.0
-                    or measurement_covariance[1][1] <= 0.0
-                    or (measurement_covariance[0][0]
-                        * measurement_covariance[1][1]
-                        - measurement_covariance[0][1] ** 2) <= 0.0):
-                raise ValueError(
-                    "measurement_covariance must be positive "
-                    "definite")
-            step_r = [list(row) for row in measurement_covariance]
-        else:
-            step_r = ([[measurement_noise, 0.0], [0.0, measurement_noise]]
-                      if measurement_noise is not None else self._R)
+        step_r = _check_step_noise(measurement_noise,
+                                   measurement_covariance)
+        if step_r is None:
+            step_r = self._R
         if self._state is None:
             # First observation: start here, at rest, with a wide
             # velocity covariance so the filter can learn the speed.
