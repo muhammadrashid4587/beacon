@@ -538,6 +538,23 @@ bad position or row rejects the whole track, a rejected
 write leaves any existing output file untouched — while
 legacy files missing newer keys or columns still load with
 those fields empty.
+The multi-device loaders got the same audit in v0.138.0:
+the ground-truth loader coerced a bool `t` to 1.0, a string
+`x` to a float and a bool floor to floor 1, and loaded nan
+truth, unknown point fields, repeated JSON keys and
+backwards timestamps; the smoothed-file loader crashed on a
+JSON list; and `tracks_from_export_rows` trusted hand-built
+rows and truths — a nan position rebuilt into the track, a
+string `beacons_used` became one beacon per character, mixed
+named/unnamed rows silently dropped the named ones, and a
+row coverage disagreeing with the truth's steps was ignored.
+`load_ground_truth`, `load_smoothed_track_file`,
+`tracks_from_export_rows` and `parse_device_line` now
+validate the whole input first and raise `ValueError` — one
+bad point or row rejects the whole load, and the caller's
+rows and truths are never mutated — while an unfloored
+truth point, unnamed single-device rows and a legacy
+smoothed header without a method still load as before.
 
 Use it as a library:
 
@@ -4023,7 +4040,14 @@ the same numbers for the same walk. As a library,
 `load_ground_truth` reads the truth file,
 `tracks_from_export_rows` rebuilds the per-device tracks
 aligned to it, and `load_smoothed_track_file` loads the
-export with its smoothing method.
+export with its smoothing method. Since v0.138.0 all three
+validate the whole input before anything is scored: finite
+truth coordinates with an int floor or none, timestamps in
+step order, rows meeting the export's one row standard, and
+a row coverage that agrees with the truth's step count — a
+bool or string number, a nan position, mixed named/unnamed
+rows or a repeated JSON key reject the whole load instead
+of scoring a misread file.
 
 ```sh
 python3 -m beacon.multi_device --demo --export-smoothed-json ward-a-smoothed.json

@@ -62,10 +62,12 @@ from .beacon import Beacon
 from .deployment import DeploymentPlan
 from .drift import DriftAlarm, DriftClassification, DriftMonitor
 from .engine import PositioningEngine
-from .export import (export_multi_track_csv, export_multi_track_json,
+from .export import (_check_path, _check_rows, _no_duplicate_keys,
+                     export_multi_track_csv, export_multi_track_json,
                      export_smoothed_multi_track_csv,
                      export_smoothed_multi_track_json, load_track_csv,
-                     load_track_json, track_from_dict)
+                     track_from_dict)
+from .rssi import _check_finite_number
 from .simulate import rectangular_walk, simulate_walk
 from .tracking import (DEFAULT_DARK_AFTER_S, DEFAULT_FORECAST_WINDOW_HOURS,
                        DEFAULT_READMIT_AFTER, DEFAULT_SIGMA_RSSI_DB,
@@ -401,11 +403,19 @@ def parse_device_line(line: str) -> tuple[str, float, dict[str, float]]:
 
     Returns ``(device_id, t, rssi)``. Raises ValueError on a line
     that is not JSON, or that lacks a non-empty string ``device``,
-    a numeric ``t``, or a ``rssi`` object.
+    a numeric ``t``, or a ``rssi`` object. A non-string line and
+    a repeated JSON key are ValueErrors too (v0.138.0): the
+    repeated ``device`` used to load last-wins, routing the
+    reading to whichever tag the second key named. Extra keys
+    stay ignored, as on the single-device stream.
     """
+    if not isinstance(line, str):
+        raise ValueError(
+            f"stream line must be a string: got {line!r}")
     try:
-        record = json.loads(line)
-    except json.JSONDecodeError as exc:
+        record = json.loads(line,
+                            object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
         raise ValueError(f"not a JSON line: {line.strip()!r}") from exc
     if not isinstance(record, dict):
         raise ValueError(
@@ -529,6 +539,108 @@ def run_demo(stale_after: float, dark_after: float,
     return tracker
 
 
+# --- Multi-device load input audit (v0.138.0) -------------------
+# Following the export/track-load audit (v0.137.0): the loaders
+# in this module were the surfaces still taking their input on
+# trust. ``load_ground_truth`` coerced whatever it was handed —
+# a bool ``t`` loaded as 1.0, a string ``x`` as a float, a bool
+# floor as floor 1, nan/inf coordinates (Python's JSON parser
+# accepts the literals) as truth a walk is scored against, an
+# unknown point key dropped, a repeated JSON key last-wins, and
+# timestamps running backwards — while a non-string path
+# crashed with TypeError/OSError. ``load_smoothed_track_file``
+# crashed with AttributeError on a JSON list and took a
+# repeated header key last-wins. And ``tracks_from_export_rows``
+# trusted hand-built rows and truths the loaders would never
+# have produced: a nan row position rebuilt into the track, a
+# string ``beacons_used`` became one beacon per character, a
+# partial ellipse rebuilt with None axes, a missing field
+# crashed with KeyError, mixed named/unnamed rows silently
+# dropped the named ones, and a row coverage disagreeing with
+# the truth's step count was ignored. Every surface now
+# validates the whole input first and raises ValueError — one
+# bad point or row rejects the whole load, and the caller's
+# rows/truths are never mutated — while every shape the
+# loaders legitimately produce still loads: a truth point
+# without ``floor`` (or with it null) is unfloored, unnamed
+# single-device rows score against the truth's one device, and
+# a smoothed JSON header without a method is the legacy
+# ``"rts"``.
+
+
+def _check_truths(data, label: str) -> dict[str, list[dict]]:
+    """Ground truth whole, normalised, before any scoring.
+
+    ``data`` maps each device id to its true positions, one
+    ``{"t", "x", "y"}`` point per step in step order, ``floor``
+    on every point or none. Returns a fresh dict of fresh point
+    dicts (``t``/``x``/``y`` as floats, ``floor`` an int or
+    None), so a rejected truth leaves the caller's input
+    untouched and an accepted one cannot be rewritten through
+    the returned points.
+    """
+    if not isinstance(data, dict) or not data:
+        raise ValueError(
+            f"{label} must be a non-empty object mapping device "
+            f"ids to their true positions: got {data!r}")
+    truths: dict[str, list[dict]] = {}
+    for device_id, points in data.items():
+        if not isinstance(device_id, str) or not device_id:
+            raise ValueError(
+                f"{label} needs non-empty string device ids, "
+                f"not {device_id!r}")
+        if not isinstance(points, (list, tuple)) or not points:
+            raise ValueError(
+                f"{label} for {device_id!r} must be a non-empty "
+                f"list of points: got {points!r}")
+        parsed: list[dict] = []
+        for index, point in enumerate(points):
+            where = f"{label} point {index} for {device_id!r}"
+            if not isinstance(point, dict):
+                raise ValueError(
+                    f"{where} must be an object with t, x and y, "
+                    f"not {point!r}")
+            unknown = sorted(set(point)
+                             - {"t", "x", "y", "floor"})
+            if unknown:
+                raise ValueError(
+                    f"{where} has unknown fields: {unknown!r}")
+            for field in ("t", "x", "y"):
+                if field not in point:
+                    raise ValueError(
+                        f"{where} needs numeric t, x and y: "
+                        f"{point!r}")
+                _check_finite_number(point[field],
+                                     f"{where} {field}")
+            floor = point.get("floor")
+            if floor is not None and (
+                    not isinstance(floor, int)
+                    or isinstance(floor, bool)):
+                raise ValueError(
+                    f"{where} needs an integer floor: {point!r}")
+            parsed.append({"t": float(point["t"]),
+                           "x": float(point["x"]),
+                           "y": float(point["y"]),
+                           "floor": floor})
+        floors = [point["floor"] is not None for point in parsed]
+        if any(floors) and not all(floors):
+            raise ValueError(
+                f"{label} for {device_id!r} must be all (x, y) "
+                f"or all (x, y, floor), not mixed")
+        for previous, point in zip(parsed, parsed[1:]):
+            if point["t"] == previous["t"]:
+                raise ValueError(
+                    f"{label} for {device_id!r} has two points "
+                    f"at t={point['t']} — one point per step")
+            if point["t"] < previous["t"]:
+                raise ValueError(
+                    f"{label} for {device_id!r} goes backwards "
+                    f"in time: t={point['t']} after "
+                    f"t={previous['t']}")
+        truths[device_id] = parsed
+    return truths
+
+
 def load_ground_truth(path: str) -> dict[str, list[dict]]:
     """Read a ground-truth JSON file for scoring a track export.
 
@@ -552,65 +664,24 @@ def load_ground_truth(path: str) -> dict[str, list[dict]]:
     not an object or lacks ``t``, ``x`` or ``y``, a non-numeric
     coordinate, a device mixing floored and unfloored points, or
     two points at the same timestamp — instead of scoring a
-    misread file.
+    misread file. The whole file is validated before any truth
+    is returned (v0.138.0): a bool or string number, a nan/inf
+    coordinate, a bool or fractional floor, an unknown point
+    field, a repeated JSON key, or timestamps running backwards
+    reject the whole file instead of loading coerced, and a
+    path that is not a non-empty string or path-like is a
+    ValueError.
     """
+    _check_path(path, "ground-truth path")
     with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-    if not isinstance(data, dict) or not data:
-        raise ValueError(
-            f"ground truth in {path!r} must be a non-empty object "
-            f"mapping device ids to their true positions")
-    truths: dict[str, list[dict]] = {}
-    for device_id, points in data.items():
-        if not isinstance(device_id, str) or not device_id:
+        try:
+            data = json.load(
+                handle, object_pairs_hook=_no_duplicate_keys)
+        except ValueError as exc:
             raise ValueError(
-                f"ground truth in {path!r} needs non-empty string "
-                f"device ids, not {device_id!r}")
-        if not isinstance(points, list) or not points:
-            raise ValueError(
-                f"ground truth for {device_id!r} in {path!r} must be "
-                f"a non-empty list of points")
-        parsed: list[dict] = []
-        for point in points:
-            if not isinstance(point, dict):
-                raise ValueError(
-                    f"ground-truth point for {device_id!r} in {path!r} "
-                    f"must be an object with t, x and y, not "
-                    f"{point!r}")
-            try:
-                t = float(point["t"])
-                x = float(point["x"])
-                y = float(point["y"])
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"ground-truth point for {device_id!r} in {path!r} "
-                    f"needs numeric t, x and y: {point!r}") from exc
-            floor = point.get("floor")
-            if floor is not None:
-                try:
-                    floor = int(floor)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(
-                        f"ground-truth point for {device_id!r} in "
-                        f"{path!r} needs an integer floor: "
-                        f"{point!r}") from exc
-                if floor != point["floor"]:
-                    raise ValueError(
-                        f"ground-truth point for {device_id!r} in "
-                        f"{path!r} needs an integer floor: "
-                        f"{point!r}")
-            parsed.append({"t": t, "x": x, "y": y, "floor": floor})
-        floors = [point["floor"] is not None for point in parsed]
-        if any(floors) and not all(floors):
-            raise ValueError(
-                f"ground truth for {device_id!r} in {path!r} must be "
-                f"all (x, y) or all (x, y, floor), not mixed")
-        if len({point["t"] for point in parsed}) != len(parsed):
-            raise ValueError(
-                f"ground truth for {device_id!r} in {path!r} has two "
-                f"points at the same timestamp — one point per step")
-        truths[device_id] = parsed
-    return truths
+                f"ground truth in {path!r} is not valid JSON: "
+                f"{exc}") from exc
+    return _check_truths(data, f"ground truth in {path!r}")
 
 
 def _position_from_row(row: dict) -> LivePosition:
@@ -622,18 +693,22 @@ def _position_from_row(row: dict) -> LivePosition:
     it came from.
     """
     return LivePosition(
-        t=row["t"], x=row["x"], y=row["y"], floor=row["floor"],
-        floor_confidence=row["floor_confidence"],
+        t=float(row["t"]), x=float(row["x"]), y=float(row["y"]),
+        floor=int(row["floor"]),
+        floor_confidence=float(row["floor_confidence"]),
         uncertainty=(
             None if row["ellipse_semi_major_m"] is None
             else PositionUncertainty(
-                row["ellipse_semi_major_m"],
-                row["ellipse_semi_minor_m"],
-                row["ellipse_angle_deg"])),
+                float(row["ellipse_semi_major_m"]),
+                float(row["ellipse_semi_minor_m"]),
+                float(row["ellipse_angle_deg"]))),
         heard=tuple(row["beacons_used"]),
         excluded=tuple(ExcludedBeacon(b["id"], b["reason"])
                        for b in row["beacons_excluded"]),
-        battery=tuple(sorted(row["battery"].items())))
+        battery=tuple(sorted(
+            (beacon_id, float(level))
+            for beacon_id, level
+            in (row.get("battery") or {}).items())))
 
 
 def tracks_from_export_rows(
@@ -671,18 +746,41 @@ def tracks_from_export_rows(
     and excluded, and battery; the forecast flags and drift
     state are not rebuilt, since the report scores positions,
     not the monitor.
+
+    Both inputs are validated whole before any track is
+    rebuilt (v0.138.0): the rows must meet the one row standard
+    the export writes and the loaders enforce (see
+    ``beacon.export``), and the truths the standard
+    :func:`load_ground_truth` enforces, so hand-built rows or
+    truths cannot smuggle in a nan position, a coerced bool
+    timestamp, or a string ``beacons_used`` the loaders would
+    have rejected. Rows mixing named and unnamed devices, and
+    a device whose row coverage disagrees with its rows over
+    the truth's steps, raise ValueError too — the mixed rows
+    used to drop the named ones silently, and the coverage
+    disagreement means the file and the truth count different
+    walks. Neither input is mutated, accepted or rejected.
     """
+    checked_rows = _check_rows(rows, "track rows",
+                               allow_empty=True)
+    checked_truths = _check_truths(truths, "ground truth")
     row_devices: dict[str | None, list[dict]] = {}
-    for row in rows:
+    for row in checked_rows:
         row_devices.setdefault(row.get("device"), []).append(row)
+    if None in row_devices and len(row_devices) > 1:
+        raise ValueError(
+            "track rows mix rows with a device and rows without "
+            "one: which device the unnamed rows belong to cannot "
+            "be guessed")
     if None in row_devices:
-        if len(truths) != 1:
+        if len(checked_truths) != 1:
             raise ValueError(
                 "track rows carry no device, so the ground truth "
                 "must name exactly one device, not "
-                f"{sorted(truths)}")
-        only_device = next(iter(truths))
+                f"{sorted(checked_truths)}")
+        only_device = next(iter(checked_truths))
         row_devices[only_device] = row_devices.pop(None)
+    truths = checked_truths
     unknown = sorted(set(row_devices) - set(truths))
     if unknown:
         raise ValueError(
@@ -709,6 +807,14 @@ def tracks_from_export_rows(
             raise ValueError(
                 f"track has rows for {device_id!r} at t={extra} with "
                 f"no ground-truth step")
+        coverage = row_devices[device_id][0]["coverage"]
+        if coverage != len(by_t) / len(points):
+            raise ValueError(
+                f"track rows for {device_id!r} carry coverage "
+                f"{coverage!r}, but {len(by_t)} located rows "
+                f"over {len(points)} ground-truth steps is "
+                f"{len(by_t) / len(points)!r}: the file and the "
+                f"truth count different walks")
         positions: list[LivePosition | None] = []
         for point in points:
             row = by_t.get(point["t"])
@@ -736,19 +842,37 @@ def load_smoothed_track_file(path: str) -> tuple[list[dict], str]:
     carries no smoothing marker in its columns, so it loads
     unchecked and the method comes back as the default ``"rts"``
     — the file is assumed to be the smoothed export the caller
-    asked for. Returns ``(rows, smoothing_method)``.
+    asked for. Returns ``(rows, smoothing_method)``. The whole
+    file is validated before any row is returned (v0.138.0):
+    a path that is not a non-empty string or path-like, a JSON
+    document that is not an object, a repeated JSON key, or a
+    ``smoothed`` header that is not exactly true reject the
+    whole file — the non-object used to crash with
+    AttributeError and the repeated key loaded last-wins —
+    while a smoothed header without a method stays the legacy
+    ``"rts"`` and a bogus method is rejected by the same
+    whole-file check the raw loader runs.
     """
-    suffix = os.path.splitext(path)[1].lower()
+    _check_path(path, "smoothed track path")
+    suffix = os.path.splitext(os.fspath(path))[1].lower()
     if suffix == ".json":
         with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        if not data.get("smoothed"):
+            try:
+                data = json.load(
+                    handle,
+                    object_pairs_hook=_no_duplicate_keys)
+            except ValueError as exc:
+                raise ValueError(
+                    f"smoothed track in {path!r} is not valid "
+                    f"JSON: {exc}") from exc
+        if not isinstance(data, dict) \
+                or data.get("smoothed") is not True:
             raise ValueError(
                 f"{path!r} is not a smoothed track export: export "
                 f"one with --export-smoothed-json and score that")
         rows = track_from_dict(data)
-        method = data.get("smoothing_method") or "rts"
-        return rows, str(method)
+        method = data.get("smoothing_method", "rts")
+        return rows, method
     if suffix == ".csv":
         return load_track_csv(path), "rts"
     raise ValueError(
