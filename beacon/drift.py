@@ -470,6 +470,7 @@ it.
 
 import math
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .beacon import Beacon
@@ -478,6 +479,69 @@ from .health import DEFAULT_DRIFT_THRESHOLD_DB
 from .rssi import distance_to_rssi, rssi_to_distance
 from .trilateration import trilaterate
 from .uncertainty import ellipse_rms_sigma, estimate_uncertainty
+
+
+def _check_finite_number(value, label: str) -> None:
+    """One library ``feed`` number, checked before any state moves.
+
+    A bool is not a reading (``True`` used to feed as 1.0 dBm /
+    t=1), a string is not coerced, and a non-finite value is
+    rejected here rather than downstream: ``nan`` compares False
+    to everything, so it used to pass the backwards-timestamp
+    check, sit in the merged readings, and poison every later
+    estimate instead of failing the reading that carried it
+    (v0.129.0)."""
+    if (not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)):
+        raise ValueError(
+            f"{label} must be a finite number: got {value!r}")
+
+
+def _check_rssi(rssi, known) -> None:
+    """Validate an RSSI mapping against the known beacon ids.
+
+    Unknown ids are ignored rather than failing the stream —
+    including their values, the documented convention — but a
+    known beacon's reading must be a finite number, and the
+    mapping itself must be a mapping: ``feed(None, t)`` used to
+    crash with AttributeError after the timestamp had already
+    advanced the track."""
+    if not isinstance(rssi, Mapping):
+        raise ValueError(
+            f"rssi must be a mapping of beacon id to RSSI: "
+            f"got {rssi!r}")
+    for beacon_id, value in rssi.items():
+        if beacon_id in known:
+            _check_finite_number(
+                value, f"rssi for beacon {beacon_id!r}")
+
+
+def _check_battery(battery, known) -> None:
+    """Validate reported battery levels, all of them, up front.
+
+    Unknown ids are ignored, as in ``_check_rssi``; a known
+    beacon's level must be a finite fraction in [0, 1]. Checking
+    every level before any is recorded is what makes a rejected
+    feed atomic: before v0.129.0 the levels were stored one by
+    one, so ``{"A": 0.5, "B": 9}`` raised on B with A already
+    recorded — and on the live tracker the bad level itself was
+    stored before the monitor rejected it, then rode on every
+    later position."""
+    if not isinstance(battery, Mapping):
+        raise ValueError(
+            f"battery must be a mapping of beacon id to level: "
+            f"got {battery!r}")
+    for beacon_id, level in battery.items():
+        if beacon_id not in known:
+            continue
+        _check_finite_number(
+            level, f"battery level for beacon {beacon_id!r}")
+        if not 0.0 <= level <= 1.0:
+            raise ValueError(
+                f"battery level must be in [0, 1]: got {level} "
+                f"for beacon {beacon_id!r}")
+
 
 DEFAULT_WINDOW = 20
 DEFAULT_MIN_SAMPLES = 5
@@ -2282,7 +2346,19 @@ class DriftMonitor:
         each floor's window holds only readings taken on that
         floor. Beacons not in the monitor's beacon set are ignored
         rather than failing the stream.
+
+        The whole observation is validated before any of it is
+        recorded (v0.129.0): a non-finite position or RSSI used
+        to land in the windows as a nan residual — no alarm, no
+        verdict, just evidence quietly ruined — a string crashed
+        with TypeError after the sequence had advanced, and a
+        fractional or boolean floor keyed its own window. A
+        rejected observation changes nothing.
         """
+        if not isinstance(position, (tuple, list)):
+            raise ValueError(
+                "drift monitor needs an (x, y) or (x, y, floor) "
+                f"position; got {position!r}")
         if len(position) == 2:
             x, y, floor = position[0], position[1], 0
         elif len(position) == 3:
@@ -2291,6 +2367,12 @@ class DriftMonitor:
             raise ValueError(
                 "drift monitor needs an (x, y) or (x, y, floor) "
                 f"position; got {len(position)} values")
+        _check_finite_number(x, "position x")
+        _check_finite_number(y, "position y")
+        if not isinstance(floor, int) or isinstance(floor, bool):
+            raise ValueError(
+                f"position floor must be an int: got {floor!r}")
+        _check_rssi(rssi, self._beacons)
         self._seq += 1
         self._raw_vectors.append((self._seq, floor, {
             beacon_id: observed for beacon_id, observed in rssi.items()
@@ -2358,13 +2440,13 @@ class DriftMonitor:
             raise ValueError(
                 f"battery report seq must be a non-negative "
                 f"int: got {seq!r}")
+        # Every level checked before any is recorded, so a
+        # rejected report leaves no partial telemetry behind
+        # (v0.129.0; see _check_battery).
+        _check_battery(battery, self._beacons)
         for beacon_id, level in battery.items():
             if beacon_id not in self._beacons:
                 continue
-            if not 0.0 <= level <= 1.0:
-                raise ValueError(
-                    f"battery level must be in [0, 1]: got {level} "
-                    f"for beacon {beacon_id!r}")
             self._battery_reports[beacon_id].append((seq, level))
 
     def battery_reports(
@@ -2423,9 +2505,30 @@ class DriftMonitor:
         ``"battery"`` entry is the *true* charge — ground truth
         no deployment sees — so it is deliberately not fed as
         telemetry; a caller modelling reports puts them under
-        ``"battery_reports"`` (see ``BatteryTelemetry``)."""
-        self.observe(step["true"], step["rssi"])
+        ``"battery_reports"`` (see ``BatteryTelemetry``).
+
+        The step is validated whole before any of it lands
+        (v0.129.0): a missing ``"true"``/``"rssi"`` used to
+        crash with KeyError, and a bad ``"battery_reports"``
+        raised only after the observation was already recorded,
+        so the caller could not retry the step without feeding
+        it twice. A rejected step changes nothing; extra keys
+        (the simulator's ``"battery"``, ``"true"`` companions)
+        stay ignored."""
+        if not isinstance(step, Mapping):
+            raise ValueError(
+                f"drift monitor step must be a mapping with "
+                f"'true' and 'rssi': got {step!r}")
+        missing = [key for key in ("true", "rssi")
+                   if key not in step]
+        if missing:
+            raise ValueError(
+                "drift monitor step needs 'true' and 'rssi'; "
+                f"missing {', '.join(missing)}")
         reports = step.get("battery_reports")
+        if reports is not None:
+            _check_battery(reports, self._beacons)
+        self.observe(step["true"], step["rssi"])
         if reports:
             self.observe_battery(reports)
 

@@ -75,7 +75,9 @@ from .battery import BatteryModel
 from .beacon import Beacon
 from .deployment import DeploymentPlan, plan_deployment
 from .drift import (DriftAlarm, DriftClassification, DriftMonitor,
-                    RewalkConfirmation, confirm_battery_sag)
+                    RewalkConfirmation, _check_battery,
+                    _check_finite_number, _check_rssi,
+                    confirm_battery_sag)
 from .engine import PositioningEngine
 from .rssi import distance_to_rssi
 from .schedule import (REASON_DARK, REASON_LOSS, REASON_NEVER, REASON_NOISE)
@@ -395,6 +397,27 @@ class LivePosition:
             "rewalk_confirmations": [c.to_dict() for c in
                                      self.rewalk_confirmations],
         }
+
+
+def _check_feed_inputs(rssi, t, battery, known) -> None:
+    """Validate one ``feed`` reading whole, before any state moves.
+
+    ``MultiDeviceTracker.feed`` runs this before creating the
+    device's tracker, so a rejected first reading does not
+    create a device; ``LiveTracker.feed`` runs it before the
+    timestamp, sequence, battery and merged readings move, so
+    a rejected reading changes nothing and the caller can fix
+    it and feed it again (v0.129.0). Before the audit a nan
+    ``t`` passed the backwards check (nan compares False),
+    returned None and set the plan clock to nan; an inf ``t``
+    wedged the track (every later reading "went backwards");
+    a nan/inf/bool RSSI poisoned or silently bent the estimate;
+    and a battery level the drift monitor rejected was stored
+    first and rode on every later position."""
+    _check_finite_number(t, "t")
+    _check_rssi(rssi, known)
+    if battery is not None:
+        _check_battery(battery, known)
 
 
 class LiveTracker:
@@ -825,7 +848,21 @@ class LiveTracker:
         Returns the live position, or None when fewer than three
         fresh beacons remain — trilateration needs three, and a
         made-up position is worse than no position.
+
+        The reading is validated whole before any of it lands
+        (v0.129.0): ``t`` and every known beacon's RSSI must be
+        finite numbers (a bool is not a reading, a string is
+        not coerced), ``battery`` levels must be finite
+        fractions in [0, 1], and unknown beacon ids stay
+        ignored, values and all. A rejected reading raises
+        ValueError and changes nothing — no timestamp advance,
+        no stored battery, no merged reading — so it can be
+        corrected and fed again. An empty ``rssi`` is a scan
+        that heard nothing: accepted, it ages the merged
+        readings and returns None while fewer than three stay
+        fresh.
         """
+        _check_feed_inputs(rssi, t, battery, self.engine.beacons)
         if self._last_t is not None and t < self._last_t:
             raise ValueError(
                 f"timestamps must not go backwards: {t} after {self._last_t}")

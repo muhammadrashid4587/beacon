@@ -70,7 +70,8 @@ from .simulate import rectangular_walk, simulate_walk
 from .tracking import (DEFAULT_DARK_AFTER_S, DEFAULT_FORECAST_WINDOW_HOURS,
                        DEFAULT_READMIT_AFTER, DEFAULT_SIGMA_RSSI_DB,
                        DEFAULT_STALE_AFTER_S, ExcludedBeacon, LivePosition,
-                       LiveTracker, _deployment_plan,
+                       LiveTracker, _check_feed_inputs,
+                       _deployment_plan,
                        _reject_duplicate_output_paths,
                        _reject_flags_off_surface,
                        evaluate_multi_device_track,
@@ -235,9 +236,18 @@ class MultiDeviceTracker:
         Returns the device's live position, or None when fewer
         than three fresh beacons remain for that device — the same
         rule ``LiveTracker.feed`` applies, per device.
+
+        The reading is validated before the device is created
+        or its track touched (v0.129.0): before the audit a
+        first reading with a nan ``t`` silently created the
+        device, recorded a null step, and set its plan clock
+        to nan. A rejected reading raises ValueError, creates
+        no device, and appends no step.
         """
         if not isinstance(device_id, str) or not device_id:
             raise ValueError("device_id must be a non-empty string")
+        _check_feed_inputs(rssi, t, None,
+                           {beacon.id for beacon in self.beacons})
         position = self._tracker_for(device_id).feed(rssi, t)
         # Recorded even when None: a step too thin to locate is
         # still a step, and the export counts it in the device's

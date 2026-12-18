@@ -383,7 +383,24 @@ overwrite, two output flags naming one path no longer
 overwrite each other, an unwritable export/report path
 exits 2 instead of crashing, and a stream line carrying a
 non-finite `t` or RSSI fails the run instead of poisoning
-the track.
+the track. The library `feed()` methods behind the CLIs got
+the same audit in v0.129.0: a nan `t` passed the
+backwards-timestamp check (nan compares False to everything),
+returned `None` and set the plan clock to nan, an inf `t`
+wedged the track so every later reading "went backwards", a
+bool fed as 1.0 (timestamp, RSSI and battery alike), a string
+crashed after the timestamp had already advanced, a battery
+level the drift monitor rejected was stored first and rode on
+every later position, a multi-device first reading with a nan
+`t` silently created the device and recorded a null step, and
+the drift monitor took nan positions and RSSI into its
+windows as nan residuals and recorded a step's observation
+before rejecting its bad `battery_reports`. Every `feed()`
+now validates the whole reading before any state moves and
+raises `ValueError` — a rejected reading changes nothing and
+can be corrected and fed again — while unknown beacon ids
+stay ignored, values and all, and an empty RSSI scan still
+ages the merged readings.
 
 Use it as a library:
 
@@ -1808,7 +1825,15 @@ a made-up position, and the last good position stays available as
 `tracker.last_position` until a fresh reading revives the track.
 Unknown beacon ids are ignored rather than failing the stream,
 and timestamps must not go backwards — a replayed or misordered
-scan is rejected. The ellipse comes from the same beacon subset
+scan is rejected. Since v0.129.0 the reading is validated whole
+before any of it lands: `t` and every known beacon's RSSI must
+be finite numbers (a bool is not a reading, a string is not
+coerced), battery levels must be finite fractions in [0, 1],
+and a rejected reading raises `ValueError` and changes
+nothing — no timestamp advance, no stored battery, no device
+created on the multi-device tracker, no observation recorded
+on the drift monitor — so it can be corrected and fed again
+instead of poisoning the track or being fed twice. The ellipse comes from the same beacon subset
 the engine localised on (the winning floor's beacons, or every
 heard beacon when fewer than three were heard there), and is
 `None` on the rare step whose geometry is degenerate.
@@ -2819,7 +2844,20 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   stream line with a non-finite `t` or RSSI fails the run.
   The library entry points reject the non-finite values of
   their own (`LiveTracker`, `MultiDeviceTracker` — eagerly,
-  not on the first device — and both `run_demo`s).
+  not on the first device — and both `run_demo`s). The
+  library `feed()` methods were audited the same way in
+  v0.129.0: `LiveTracker.feed`, `MultiDeviceTracker.feed`
+  and `DriftMonitor.feed` (with `observe`/`observe_battery`)
+  validate the whole reading — finite `t`, RSSI, position
+  and battery levels, no bools or strings standing in for
+  numbers, an int floor, a step carrying `true` and `rssi`
+  — before any state moves, so a rejected reading raises
+  `ValueError`, changes nothing, and can be fed again
+  corrected, instead of a nan timestamp wedging the track,
+  a rejected battery level riding on later positions, a
+  device created by a bad first reading, or a drift step
+  recorded before its `battery_reports` were rejected.
+  Unknown beacon ids stay ignored, values and all.
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`
