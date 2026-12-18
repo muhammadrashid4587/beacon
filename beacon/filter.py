@@ -16,6 +16,7 @@ even when the device is standing still. Two filters are provided:
 """
 
 import math
+import sys
 from collections import deque
 
 # Measured measurement noise for the smoother, in metres (standard
@@ -140,12 +141,79 @@ def _copy_cov(cov: list[list[float]]) -> list[list[float]]:
     return [list(row) for row in cov]
 
 
+# --- Filter constructor input audit (v0.143.0) -------------------
+# Following the DriftMonitor audit (v0.142.0): the two filters
+# every engine and smoothing path wraps still took their
+# configuration on trust. A bool ``window`` read as a window of
+# 1, a fractional, float, nan or inf one crashed inside the
+# deque with TypeError, and a string/None one crashed comparing
+# it; an int too large for a deque crashed with OverflowError.
+# The Kalman noises were compared, not checked: a bool read as
+# 1.0, a nan or inf ``process_noise``/``measurement_noise``
+# passed the positivity comparison (nan compares False to
+# everything) and constructed, then poisoned the second update
+# to (nan, nan) — and every smoothed position after it — while
+# a string/None one crashed with TypeError and an int too large
+# to convert to float crashed with OverflowError building the
+# noise matrices. Both constructors now validate the whole
+# input first and raise ValueError before any state exists,
+# while a window of 1, int noises and a tiny positive noise
+# still construct and update.
+
+
+def _check_window(window) -> None:
+    """The moving-average window, before any history exists."""
+    if (not isinstance(window, int)
+            or isinstance(window, bool)
+            or window < 1):
+        raise ValueError(
+            f"window must be an int of at least 1: got {window!r}")
+    if window > sys.maxsize:
+        raise ValueError(
+            f"window is too large to hold: got {window!r}")
+
+
+def _check_noise(value, label: str) -> None:
+    """One Kalman noise variance: a finite positive number.
+
+    An int is a legitimate variance, but one too large to
+    convert to float is rejected here rather than crashing
+    with OverflowError inside the noise matrices.
+    """
+    if (not isinstance(value, (int, float))
+            or isinstance(value, bool)):
+        raise ValueError(
+            f"{label} must be a finite positive number: "
+            f"got {value!r}")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite or value <= 0:
+        raise ValueError(
+            f"{label} must be a finite positive number: "
+            f"got {value!r}")
+
+
+def _check_kalman_inputs(process_noise, measurement_noise) -> None:
+    """Both Kalman noises whole, before any state exists, so a
+    bad second noise cannot leave a half-built filter behind a
+    good first one."""
+    _check_noise(process_noise, "process_noise")
+    _check_noise(measurement_noise, "measurement_noise")
+
+
 class MovingAverageFilter:
-    """Moving average over the last ``window`` (x, y) estimates."""
+    """Moving average over the last ``window`` (x, y) estimates.
+
+    The configuration is validated at construction (v0.143.0)
+    and raises ValueError eagerly — ``window`` must be an int
+    of at least 1 — so a bad window fails where it was made
+    instead of reading as 1 or crashing inside the deque.
+    """
 
     def __init__(self, window: int = 5):
-        if window < 1:
-            raise ValueError("window must be at least 1")
+        _check_window(window)
         self.window = window
         self._history: deque[tuple[float, float]] = deque(maxlen=window)
 
@@ -204,6 +272,11 @@ class KalmanFilter:
     noise on the demo walks (see the README), so the smoothing
     path does not default to it; the parameter is the stable
     mechanism, not the default.
+
+    The configuration is validated whole at construction
+    (v0.143.0) and raises ValueError eagerly — both noises must
+    be finite positive numbers — so a bad noise fails where it
+    was made instead of poisoning every update to nan.
     """
 
     # State-transition (constant velocity, dt = 1) and observation
@@ -217,10 +290,7 @@ class KalmanFilter:
 
     def __init__(self, process_noise: float = 0.1,
                  measurement_noise: float = 1.0):
-        if process_noise <= 0.0:
-            raise ValueError("process_noise must be positive")
-        if measurement_noise <= 0.0:
-            raise ValueError("measurement_noise must be positive")
+        _check_kalman_inputs(process_noise, measurement_noise)
         self.process_noise = process_noise
         self.measurement_noise = measurement_noise
         # Discrete white-noise acceleration model, dt = 1.

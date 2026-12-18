@@ -638,6 +638,19 @@ before any state exists, while a tuple or single-beacon
 layout, int float-tunables, a zero `floor_attenuation_db`,
 `long_window=None` and a valid distance window under either
 unit still construct and observe.
+The two filter constructors got the same audit in v0.143.0:
+a bool `window` read as a window of 1, a fractional, float,
+nan or inf one crashed inside the moving average's deque with
+TypeError and a string/None one crashed comparing it, and the
+Kalman noises were compared, not checked — a bool read as 1.0,
+a nan or inf `process_noise`/`measurement_noise` passed the
+positivity comparison and constructed, then poisoned the
+second update to `(nan, nan)` and every smoothed position
+after it, while a string/None one crashed with TypeError.
+Both constructors now validate the whole input first and
+raise `ValueError` before any state exists, while a window of
+1, int noises and a tiny positive noise still construct and
+update.
 
 Use it as a library:
 
