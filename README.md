@@ -524,6 +524,20 @@ reusing the overlay's row check, plus the forecast flags and
 alerts only the replay reads — and raise `ValueError`, so a
 rejected replay renders no SVG and a rejected write leaves
 any existing output file untouched.
+The live-track export and the track loaders got the same
+audit in v0.137.0: the export wrote nan positions, a string
+`heard` became one beacon per character, the loaders coerced
+a bool `t` to 1.0, floor 0.5 to floor 0 and a header whose
+steps and coverage disagreed with its rows, and several
+writers truncated the output file before validating.
+`track_rows`/`multi_track_rows`/`smooth_track_rows`, the
+`track_to_dict` family, every `export_*` writer and
+`track_from_dict`/`load_track_json`/`load_track_csv` now
+validate the whole input first and raise `ValueError` — one
+bad position or row rejects the whole track, a rejected
+write leaves any existing output file untouched — while
+legacy files missing newer keys or columns still load with
+those fields empty.
 
 Use it as a library:
 
@@ -2235,6 +2249,18 @@ coverage 1.0, and the JSON and CSV exports load back to
 identical rows. With beacon D dying at step 20 the rows from
 step 30 run on three beacons and record D excluded with its
 reason, while the coverage stays 1.0.
+Since v0.137.0 the export and the loaders validate the whole
+input before any row or file is produced: real positions with
+finite coordinates, an int floor, confidence and battery in
+range, unique beacons used and excluded (never both),
+forecast, drift and re-walk state that agrees with itself,
+one coverage and non-decreasing timestamps per device, a
+JSON header whose steps, located count and coverage agree
+with its rows, and smoothing knobs checked even when the
+chosen method ignores them. A rejected export leaves any
+existing output file untouched, legacy files missing newer
+keys or columns still load with those fields empty, and the
+demo exports above load back to identical rows.
 
 ## Ward-map overlay
 
@@ -2880,6 +2906,17 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   1.0, and with beacon D dying at step 20 the rows from step 30
   run on three beacons and record D excluded — steps that
   produced no position are counted in the coverage, not hidden.
+  The export and the track loaders were audited in v0.137.0:
+  `track_rows`/`multi_track_rows`/`smooth_track_rows`, the
+  `track_to_dict` family, every `export_*` writer and
+  `track_from_dict`/`load_track_json`/`load_track_csv`
+  validate the whole input — finite positions, int floor,
+  unique beacons, self-consistent forecast/drift/re-walk
+  state, a header that agrees with its rows — before any row
+  or file is produced, so a nan position or a coerced bool
+  `t` rejects the whole track and a rejected write leaves
+  the existing output file untouched, while legacy files
+  missing newer keys or columns still load.
 - Ward-map overlay (plot an exported live track on the ward plan)
   — done: `render_map_overlay` renders an exported track as a
   self-contained SVG — ward outline with a 5 m grid, beacons as
