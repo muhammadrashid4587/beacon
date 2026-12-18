@@ -579,6 +579,27 @@ walk is simulated or line printed, so a rejected demo writes
 nothing — while a tuple layout, int tunables,
 `filter="moving_average"`, a plan/monitor for exactly the
 layout's beacons and a list `drift_beacon` pair still run.
+The `LiveTracker` constructor and its `run_demo` got the same
+audit in v0.140.0: a string/None `engine` constructed fine and
+crashed on the first feed, a bool tunable read as 1 and a
+fractional `readmit_after` rode along, a string
+`plan`/`drift_monitor` crashed on the first feed — as did a
+plan forecasting beacons the engine does not have or missing
+ones it does, and a drift monitor built from a different
+layout, verdicting against geometry the ward does not have —
+and `rewalk_of` took a string, None or a non-classification
+entry into a crash, with a prior verdict from another floor
+set to be confirmed against this floor's classification.
+`run_demo` had the same holes plus its own: a string
+`drift_beacon` (`"A:12"`) and a string drain crashed, a
+three-tuple crashed unpacking, a bool offset ran as +1 dB, and
+`output_stream=None` printed the demo to stdout. Both now
+validate the whole input first and raise `ValueError` — the
+constructor eagerly, the demo before any walk is simulated or
+line printed, so a rejected demo writes nothing — while int
+tunables, a plan/monitor for exactly the engine's beacons, a
+list `rewalk_of`, an int drain and a list `drift_beacon` pair
+still run.
 
 Use it as a library:
 

@@ -420,6 +420,141 @@ def _check_feed_inputs(rssi, t, battery, known) -> None:
         _check_battery(battery, known)
 
 
+# --- LiveTracker constructor / run_demo input audit (v0.140.0) --
+# Following the MultiDeviceTracker audit (v0.139.0): the
+# single-device tracker and its demo were the surfaces still
+# taking their configuration on trust. A string/None ``engine``
+# constructed fine and crashed with AttributeError on the first
+# feed; a bool tunable read as 1 (``stale_after=True`` is a
+# 1-second stale window, a bool ``readmit_after``/sigma/forecast
+# window likewise), a fractional ``readmit_after`` rode along,
+# and a string tunable crashed with TypeError; a string
+# ``plan``/``drift_monitor`` crashed on the first feed — as did
+# a plan forecasting beacons the engine does not have (flags
+# for a phantom beacon on every position) or missing ones (a
+# beacon silently never flagged), and a drift monitor built
+# from a different layout (verdicts against geometry the ward
+# does not have); and ``rewalk_of`` took a string/None/entry
+# that is not a classification into an AttributeError/TypeError,
+# and a prior verdict from another floor would have been
+# confirmed against this floor's classification. ``run_demo``
+# had the same holes plus its own: a bool stale window ran, a
+# string ``drift_beacon`` (``"A:12"``) and a string drain
+# crashed with TypeError, a three-tuple crashed unpacking, a
+# bool drift offset ran as +1 dB, and ``output_stream=None``
+# printed the demo to stdout instead of failing. Both surfaces
+# now validate the whole input first and raise ValueError —
+# the constructor before any state exists, the demo before any
+# walk is simulated or any line printed, so a rejected demo
+# writes nothing — while every shape the CLI and the library
+# legitimately pass still runs: int tunables, a plan/monitor
+# for exactly the engine's beacons, a list ``rewalk_of`` (a
+# non-``battery-sag`` prior still reads inconclusive, as
+# ``confirm_battery_sag`` defines), an int drain, and a list
+# ``drift_beacon`` pair.
+
+
+def _check_positive_finite(value, label: str) -> None:
+    _check_finite_number(value, label)
+    if value <= 0:
+        raise ValueError(
+            f"{label} must be positive and finite: got {value!r}")
+
+
+def _check_live_tracker_inputs(engine, stale_after, dark_after,
+                               readmit_after, sigma_rssi_db, plan,
+                               forecast_window_hours,
+                               drift_monitor,
+                               rewalk_of) -> tuple:
+    """The tracker configuration whole, before any state exists.
+
+    Returns ``rewalk_of`` as a fresh tuple, so mutating the
+    caller's list afterwards cannot rewrite a running
+    tracker's priors.
+    """
+    if not isinstance(engine, PositioningEngine):
+        raise ValueError(
+            f"engine must be a PositioningEngine: got {engine!r}")
+    beacons = engine.beacons
+    if not isinstance(beacons, dict) or len(beacons) < 3:
+        raise ValueError("positioning needs at least 3 beacons")
+    for beacon_id, beacon in beacons.items():
+        if not isinstance(beacon, Beacon) or beacon.id != beacon_id:
+            raise ValueError(
+                f"engine layout entry {beacon_id!r} is not that "
+                f"beacon: got {beacon!r}")
+    _check_positive_finite(stale_after, "stale_after")
+    _check_positive_finite(dark_after, "dark_after")
+    if dark_after < stale_after:
+        raise ValueError(
+            f"dark_after ({dark_after}) must be at least "
+            f"stale_after ({stale_after}): a beacon still fresh "
+            "enough to localise from cannot count as dark")
+    if (not isinstance(readmit_after, int)
+            or isinstance(readmit_after, bool)
+            or readmit_after < 1):
+        raise ValueError(
+            f"readmit_after must be an int of at least 1: "
+            f"got {readmit_after!r}")
+    _check_positive_finite(sigma_rssi_db, "sigma_rssi_db")
+    if plan is not None:
+        if not isinstance(plan, DeploymentPlan):
+            raise ValueError(f"not a DeploymentPlan: {plan!r}")
+        forecast_ids = {f.beacon_id for f in plan.forecasts}
+        if forecast_ids != set(beacons):
+            missing = sorted(set(beacons) - forecast_ids)
+            unknown = sorted(forecast_ids - set(beacons))
+            raise ValueError(
+                "plan must forecast exactly the engine's beacons: "
+                f"missing {missing}, unknown {unknown}")
+    _check_positive_finite(forecast_window_hours,
+                           "forecast_window_hours")
+    if drift_monitor is not None:
+        if not isinstance(drift_monitor, DriftMonitor):
+            raise ValueError(
+                f"not a DriftMonitor: {drift_monitor!r}")
+        # The monitor predicts each beacon's RSSI from its own
+        # copy of the layout, so the same ids at different
+        # positions (or calibration) would verdict against
+        # geometry the ward does not have.
+        if drift_monitor._beacons != beacons:
+            raise ValueError(
+                "drift_monitor must be built from the same "
+                "beacons as the engine: got "
+                f"{sorted(drift_monitor._beacons)} for layout "
+                f"{sorted(beacons)}")
+    if not isinstance(rewalk_of, (list, tuple)):
+        raise ValueError(
+            "rewalk_of must be a list or tuple of "
+            f"DriftClassification: got {rewalk_of!r}")
+    if rewalk_of and drift_monitor is None:
+        raise ValueError(
+            "rewalk_of needs a drift_monitor: the "
+            "confirmations read this track's own "
+            "classifications")
+    seen_prior = set()
+    for prior in rewalk_of:
+        if not isinstance(prior, DriftClassification):
+            raise ValueError(
+                f"rewalk_of entry is not a DriftClassification: "
+                f"{prior!r}")
+        if prior.id in seen_prior:
+            raise ValueError(
+                f"rewalk_of names beacon {prior.id!r} twice")
+        seen_prior.add(prior.id)
+        if prior.id not in beacons:
+            raise ValueError(
+                f"rewalk_of names unknown beacon {prior.id!r}")
+        if prior.floor != beacons[prior.id].floor:
+            raise ValueError(
+                f"rewalk_of verdict for beacon {prior.id!r} is "
+                f"from floor {prior.floor!r}, but the beacon is "
+                f"on floor {beacons[prior.id].floor}: a "
+                "confirmation compares one floor's verdict "
+                "against the same floor's re-walk")
+    return tuple(rewalk_of)
+
+
 class LiveTracker:
     """Turn a stream of RSSI readings into a live position track.
 
@@ -510,6 +645,19 @@ class LiveTracker:
     ``rewalk_of`` — it is configuration, like the plan — while
     the monitor's evidence starts over, so a reset re-walk
     reads inconclusive until its reports accumulate again.
+
+    The configuration is validated whole at construction
+    (v0.140.0) and raises ValueError eagerly — an ``engine``
+    that is not a ``PositioningEngine`` over at least three
+    beacons, a bool/string/non-finite tunable, a fractional
+    ``readmit_after``, a ``plan`` that is not a
+    ``DeploymentPlan`` forecasting exactly the engine's
+    beacons, a ``drift_monitor`` not built from exactly those
+    beacons, or a ``rewalk_of`` that is not a list/tuple of
+    classifications naming layout beacons once each, on their
+    own floor, with a monitor attached — instead of
+    constructing fine and failing, or silently poisoning the
+    track, on the first reading.
     """
 
     def __init__(self, engine: PositioningEngine,
@@ -522,29 +670,15 @@ class LiveTracker:
                  = DEFAULT_FORECAST_WINDOW_HOURS,
                  drift_monitor: DriftMonitor | None = None,
                  rewalk_of: tuple[DriftClassification, ...] = ()):
-        # Finite, not just positive: ``nan <= 0`` is False, so a
-        # non-finite window or sigma used to pass every check
-        # here and poison the track silently (v0.128.0).
-        if not math.isfinite(stale_after) or stale_after <= 0:
-            raise ValueError(
-                "stale_after must be positive and finite")
-        if not math.isfinite(dark_after) or dark_after <= 0:
-            raise ValueError(
-                "dark_after must be positive and finite")
-        if dark_after < stale_after:
-            raise ValueError(
-                f"dark_after ({dark_after}) must be at least "
-                f"stale_after ({stale_after}): a beacon still fresh "
-                "enough to localise from cannot count as dark")
-        if readmit_after < 1:
-            raise ValueError("readmit_after must be at least 1")
-        if not math.isfinite(sigma_rssi_db) or sigma_rssi_db <= 0:
-            raise ValueError(
-                "sigma_rssi_db must be positive and finite")
-        if (not math.isfinite(forecast_window_hours)
-                or forecast_window_hours <= 0):
-            raise ValueError(
-                "forecast_window_hours must be positive and finite")
+        # The whole configuration, eagerly (v0.128.0 for the
+        # finite tunables, v0.140.0 for the rest): anything not
+        # checked here used to construct fine and fail — or
+        # silently poison the track — on the first reading
+        # instead of at the mistake.
+        rewalk_of = _check_live_tracker_inputs(
+            engine, stale_after, dark_after, readmit_after,
+            sigma_rssi_db, plan, forecast_window_hours,
+            drift_monitor, rewalk_of)
         self.engine = engine
         self._stale_after = stale_after
         self._dark_after = dark_after
@@ -553,22 +687,7 @@ class LiveTracker:
         self._plan = plan
         self._forecast_window_hours = forecast_window_hours
         self._drift_monitor = drift_monitor
-        self._rewalk_of = tuple(rewalk_of)
-        if self._rewalk_of and drift_monitor is None:
-            raise ValueError(
-                "rewalk_of needs a drift_monitor: the "
-                "confirmations read this track's own "
-                "classifications")
-        seen_prior = set()
-        for prior in self._rewalk_of:
-            if prior.id in seen_prior:
-                raise ValueError(
-                    f"rewalk_of names beacon {prior.id!r} twice")
-            seen_prior.add(prior.id)
-            if prior.id not in engine.beacons:
-                raise ValueError(
-                    f"rewalk_of names unknown beacon "
-                    f"{prior.id!r}")
+        self._rewalk_of = rewalk_of
         # Timestamp of the first reading, when the plan is taken as
         # made — the forecast horizons count down from here.
         self._plan_t0: float | None = None
@@ -1740,18 +1859,42 @@ def run_demo(stale_after: float, dark_after: float,
     A non-finite drain or drift offset, or a drift beacon the
     ward does not have, is a ValueError (v0.128.0): a nan drain
     used to read as no drain at all, and a nan offset poisoned
-    every reading from that beacon."""
-    if (not math.isfinite(battery_drain_per_hour)
-            or battery_drain_per_hour < 0):
+    every reading from that beacon. The whole input is
+    validated before any walk is simulated or any line printed
+    (v0.140.0) — the tracker tunables, plan and drift monitor
+    to the constructor's standard, a ``battery_drain_per_hour``
+    that is not a finite non-negative number, a
+    ``drift_beacon`` that is not an (id, finite offset) pair
+    naming a ward beacon, and an ``output_stream`` with no
+    ``write`` (``None`` used to print the demo to stdout) all
+    raise ValueError and write nothing."""
+    if not callable(getattr(output_stream, "write", None)):
+        raise ValueError(
+            f"output_stream must be a writable stream: "
+            f"got {output_stream!r}")
+    _check_finite_number(battery_drain_per_hour,
+                         "battery_drain_per_hour")
+    if battery_drain_per_hour < 0:
         raise ValueError(
             "battery_drain_per_hour must be finite and "
-            "non-negative")
-    if drift_beacon is not None and not math.isfinite(drift_beacon[1]):
-        raise ValueError("drift_beacon offset must be finite")
+            f"non-negative: got {battery_drain_per_hour!r}")
     beacons = default_beacons()
-    if (drift_beacon is not None
-            and drift_beacon[0] not in {b.id for b in beacons}):
-        raise ValueError(f"unknown beacon: {drift_beacon[0]!r}")
+    if drift_beacon is not None:
+        if (not isinstance(drift_beacon, (list, tuple))
+                or len(drift_beacon) != 2):
+            raise ValueError(
+                f"drift_beacon must be an (id, offset_db) pair: "
+                f"got {drift_beacon!r}")
+        if drift_beacon[0] not in {b.id for b in beacons}:
+            raise ValueError(
+                f"unknown beacon: {drift_beacon[0]!r}")
+        _check_finite_number(drift_beacon[1],
+                             "drift_beacon offset")
+    engine = PositioningEngine(beacons)
+    _check_live_tracker_inputs(
+        engine, stale_after, dark_after, readmit_after,
+        sigma_rssi_db, plan, forecast_window_hours,
+        drift_monitor, ())
     batteries = None
     if battery_drain_per_hour > 0:
         batteries = {"D": BatteryModel(
@@ -1763,7 +1906,7 @@ def run_demo(stale_after: float, dark_after: float,
         for step in steps:
             if beacon_id in step["rssi"]:
                 step["rssi"][beacon_id] += offset_db
-    tracker = LiveTracker(PositioningEngine(beacons),
+    tracker = LiveTracker(engine,
                           stale_after=stale_after,
                           dark_after=dark_after,
                           readmit_after=readmit_after,
