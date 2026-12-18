@@ -341,6 +341,24 @@ def _check_position(position) -> tuple[float, float]:
     return (checked[0], checked[1])
 
 
+# --- MovingAverageFilter.update position audit (v0.147.0) ------
+# The Kalman position was audited in v0.146.0, but the moving
+# average still appended its position before ever looking at
+# it: a three-tuple was stored whole while only its first two
+# entries were averaged, a bool read as 1, a nan or inf
+# coordinate poisoned every average until it aged out of the
+# window, and a string, None, scalar, dict or one-tuple crashed
+# with TypeError/KeyError/IndexError *after* the append — so
+# the bad entry stayed in the history, evicting a good one
+# from a full window and crashing or poisoning every later
+# update too — while an int too large to convert crashed with
+# OverflowError the same way. The position is now validated
+# whole, with the same check the Kalman update uses, before
+# the history is touched, so a rejected step leaves the
+# filter exactly as it was, while an int pair, a list pair,
+# negative and tiny coordinates still update.
+
+
 class MovingAverageFilter:
     """Moving average over the last ``window`` (x, y) estimates.
 
@@ -348,6 +366,10 @@ class MovingAverageFilter:
     and raises ValueError eagerly — ``window`` must be an int
     of at least 1 — so a bad window fails where it was made
     instead of reading as 1 or crashing inside the deque.
+    Each position is validated whole before it enters the
+    history (v0.147.0): it must be an (x, y) pair of finite
+    numbers, so a rejected step leaves the history untouched
+    instead of poisoning every average until it ages out.
     """
 
     def __init__(self, window: int = 5):
@@ -356,7 +378,14 @@ class MovingAverageFilter:
         self._history: deque[tuple[float, float]] = deque(maxlen=window)
 
     def update(self, position: tuple[float, float]) -> tuple[float, float]:
-        """Feed a new estimate, return the smoothed position."""
+        """Feed a new estimate, return the smoothed position.
+
+        The position must be an (x, y) pair of finite numbers;
+        it is validated whole before the history is touched
+        (v0.147.0), so a rejected step neither enters the
+        window nor evicts a good entry from a full one.
+        """
+        position = _check_position(position)
         self._history.append(position)
         n = len(self._history)
         return (

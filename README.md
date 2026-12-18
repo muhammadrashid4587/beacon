@@ -707,6 +707,21 @@ with the noise overrides, before any state or history is
 touched — so a rejected step leaves the filter exactly as it
 was, while an int pair, a list pair, negative and tiny
 coordinates still update.
+The moving average's position got the same audit in
+v0.147.0: it was appended before ever being looked at, so a
+three-tuple was stored whole while only its first two entries
+were averaged, a bool read as 1, a nan or inf coordinate
+poisoned every average until it aged out of the window, and
+a string, None, scalar, dict or one-tuple crashed with
+TypeError/KeyError/IndexError *after* the append — the bad
+entry stayed in the history, evicting a good one from a full
+window and crashing or poisoning every later update too —
+while an int too large to convert crashed with OverflowError
+the same way. The position is now validated whole, with the
+same check the Kalman update uses, before the history is
+touched, so a rejected step leaves the filter exactly as it
+was, while an int pair, a list pair, negative and tiny
+coordinates still update.
 
 Use it as a library:
 
