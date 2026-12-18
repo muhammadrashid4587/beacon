@@ -438,7 +438,28 @@ raise `ValueError` — a rejected sample changes no cell, a
 rejected survey builds no map — while cross-floor readings
 still drop out of a floor's fingerprints, a beacon with too
 little calibration data is still left unchanged, and map-only
-and steps-only surveys still round-trip.
+and steps-only surveys still round-trip. The health check and
+the simulator got the same audit in v0.132.0: a nan RSSI or
+position averaged into an `ok` health verdict at a nan mean
+residual, a survey of only unknown beacon ids reported every
+beacon dead, duplicate beacon ids shared one residual list, a
+nan drift threshold classified everything `ok`, a duplicated
+health-report entry overwrote the earlier verdict, a nan
+simulator path point poisoned its step's readings, a negative
+path-loss exponent inverted the model, batteries keyed by an
+unknown id were silently dropped so that beacon never degraded,
+a fractional floor simulated a device between floors, and a nan
+`rectangular_walk` width produced a nan path.
+`assess_beacon_health`/`healthy_beacons` (and `BeaconHealth`
+itself), `simulate_walk`/`simulate_multifloor_walk`,
+`rectangular_walk`/`two_floor_walk` and `BatteryModel` now
+validate the whole input first and raise `ValueError` — a
+rejected survey produces no verdict, a rejected walk generates
+no steps — while a step that heard nothing still counts as
+dead-beacon evidence, the simulator's `battery` step key stays
+ignored by the health check, and a stop at a beacon's own
+position is scored (and simulated) at the model's minimum
+distance instead of crashing.
 
 Use it as a library:
 
@@ -707,7 +728,20 @@ survey) — plus the mean residual in dB and how many steps heard it.
 built from beacons that can be trusted. A beacon whose transmit
 power rose 15 dB pulls a noiseless estimate 5.6 m off; dropping
 it brings the error back to 0 m. Multi-floor surveys are
-rejected: the slab attenuation would look like drift.
+rejected: the slab attenuation would look like drift. Since
+v0.132.0 the whole survey is validated before any residual is
+taken — finite positions and readings, known beacon ids, a
+finite positive threshold, beacons on one floor — so invalid
+input raises `ValueError` instead of an `ok` verdict at a nan
+mean residual or an all-dead report for a survey of unknown ids;
+a step that heard nothing still counts toward the expected
+samples, and `healthy_beacons` rejects a report with duplicate
+or inconsistent entries instead of silently dropping beacons.
+The simulator behind the survey is audited the same way:
+`simulate_walk`/`simulate_multifloor_walk` and
+`rectangular_walk`/`two_floor_walk` validate the path, beacons,
+noise, exponent, seed, batteries and room geometry whole before
+any step is generated.
 
 ## Calibration drift alarm
 
@@ -2952,7 +2986,25 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   different survey than the file described. Cross-floor
   readings still drop from a floor's fingerprints, an
   unfittable beacon is still left unchanged, and map-only /
-  steps-only surveys still round-trip.
+  steps-only surveys still round-trip. The health check and
+  the simulator were audited the same way in v0.132.0:
+  `assess_beacon_health`/`healthy_beacons`/`BeaconHealth`,
+  `simulate_walk`/`simulate_multifloor_walk`,
+  `rectangular_walk`/`two_floor_walk` and `BatteryModel`
+  validate the whole input — finite positions, RSSI, noise,
+  exponent, threshold and room geometry, known unique beacon
+  ids, an int floor and seed, battery models keyed by known
+  beacons, consistent health verdicts — before any of it is
+  used, so a rejected survey raises `ValueError` and produces
+  no verdict and a rejected walk generates no steps, instead
+  of an `ok` verdict at a nan residual, an all-dead report for
+  unknown ids, a duplicated report entry overwriting a
+  verdict, nan readings from a nan path point, an inverted
+  path-loss model, a silently undegraded beacon, or a nan
+  rectangular path. A step that heard nothing still counts as
+  dead-beacon evidence, extra step keys stay ignored, and a
+  stop at a beacon's own position reads at the model's
+  minimum distance.
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`

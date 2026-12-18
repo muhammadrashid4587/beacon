@@ -72,24 +72,38 @@ class BatteryModel:
     max_extra_noise_db: float = 3.0
 
     def __post_init__(self) -> None:
+        # Every field a finite number first (v0.132.0, the
+        # health/simulator input audit): a bool initial/cutoff
+        # silently meant a full/empty cell and a string field
+        # crashed with TypeError in the comparisons below, while
+        # the simulator took the model on trust.
+        for label, value in (
+                ("initial", self.initial),
+                ("drain_rate_per_hour", self.drain_rate_per_hour),
+                ("cutoff", self.cutoff),
+                ("max_rssi_loss_db", self.max_rssi_loss_db),
+                ("max_extra_noise_db", self.max_extra_noise_db)):
+            if (not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(value)):
+                raise ValueError(
+                    f"{label} must be a finite number: "
+                    f"got {value!r}")
         if not 0.0 < self.initial <= 1.0:
             raise ValueError(
                 f"initial must be in (0, 1]: got {self.initial}")
-        if (not math.isfinite(self.drain_rate_per_hour)
-                or self.drain_rate_per_hour < 0):
+        if self.drain_rate_per_hour < 0:
             raise ValueError(
                 "drain_rate_per_hour must be finite and not "
                 f"negative: got {self.drain_rate_per_hour}")
         if not 0.0 <= self.cutoff < self.initial:
             raise ValueError(
                 f"cutoff must be in [0, initial): got {self.cutoff}")
-        if (not math.isfinite(self.max_rssi_loss_db)
-                or self.max_rssi_loss_db < 0):
+        if self.max_rssi_loss_db < 0:
             raise ValueError(
                 "max_rssi_loss_db must be finite and not "
                 f"negative: got {self.max_rssi_loss_db}")
-        if (not math.isfinite(self.max_extra_noise_db)
-                or self.max_extra_noise_db < 0):
+        if self.max_extra_noise_db < 0:
             raise ValueError(
                 "max_extra_noise_db must be finite and not "
                 f"negative: got {self.max_extra_noise_db}")
