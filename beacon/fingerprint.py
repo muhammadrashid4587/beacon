@@ -35,9 +35,11 @@ from a surveyed grid, then locate live observations against it:
 """
 
 import math
+from collections.abc import Mapping
 
+from .beacon import Beacon
 from .floors import Position
-from .rssi import _check_rssi
+from .rssi import _check_finite_number, _check_rssi
 
 
 def grid_points(width: float, height: float, spacing: float,
@@ -50,7 +52,16 @@ def grid_points(width: float, height: float, spacing: float,
     10 x 6 grid of 60 cells. The margin keeps cells off the walls —
     and off corner beacons, where the distance (and so the RSSI
     model) is undefined.
+
+    Every argument must be a finite number (v0.131.0): an inf
+    width used to hang forever building the axis, a nan width,
+    spacing or margin produced nan cells (a nan spacing silently
+    meant the four corners), an inf spacing meant the corners
+    too, and a bool spacing or margin silently meant 1.
     """
+    for label, value in (("width", width), ("height", height),
+                         ("spacing", spacing), ("margin", margin)):
+        _check_finite_number(value, label)
     if width <= 0 or height <= 0:
         raise ValueError("width and height must be positive")
     if spacing <= 0:
@@ -83,15 +94,149 @@ def _check_k(k) -> None:
         raise ValueError(f"k must be an int of at least 1: got {k!r}")
 
 
+# --- Survey / map-building input audit (v0.131.0) -------------------
+# The feed() audit (v0.129.0) and the estimate/locate audit
+# (v0.130.0) validated readings on their way in; the surfaces that
+# build the map those readings are matched against still took
+# theirs on trust. A nan RSSI or position in a survey step was
+# averaged into a cell and poisoned every later locate, a string
+# RSSI crashed add() after the beacons before it had already been
+# summed (a partially applied sample), an empty sample created a
+# phantom cell, a multi-floor step on a floor with no beacons (or
+# hearing only other floors' beacons) was silently dropped, and
+# the from_dict loaders coerced strings, truncated fractional
+# counts and let duplicate cells/floors overwrite earlier ones.
+# Everything below validates the whole input before any of it is
+# used and raises ValueError; unknown beacon ids raise, this
+# family's convention.
+
+def _check_beacon_ids(beacon_ids) -> list[str]:
+    """A beacon-id list whole: a list/tuple of unique non-empty
+    strings. A bare string used to split into one-letter ids."""
+    if not isinstance(beacon_ids, (list, tuple)) or not beacon_ids:
+        raise ValueError(
+            "beacon_ids must be a non-empty list of beacon ids: "
+            f"got {beacon_ids!r}")
+    for beacon_id in beacon_ids:
+        if not isinstance(beacon_id, str) or not beacon_id:
+            raise ValueError(
+                f"beacon id must be a non-empty string: {beacon_id!r}")
+    if len(set(beacon_ids)) != len(beacon_ids):
+        raise ValueError("beacon ids must be unique")
+    return list(beacon_ids)
+
+
+def _check_beacons(beacons) -> list[Beacon]:
+    """A beacon list whole: a non-empty list/tuple of Beacon with
+    unique ids (across floors too — one RSSI reading cannot be
+    two beacons). Each Beacon validates its own fields."""
+    if not isinstance(beacons, (list, tuple)) or not beacons:
+        raise ValueError(
+            f"beacons must be a non-empty list of Beacon: {beacons!r}")
+    for beacon in beacons:
+        if not isinstance(beacon, Beacon):
+            raise ValueError(f"not a Beacon: {beacon!r}")
+    _check_beacon_ids([b.id for b in beacons])
+    return list(beacons)
+
+
+def _check_floor(floor, label: str = "floor") -> int:
+    if not isinstance(floor, int) or isinstance(floor, bool):
+        raise ValueError(f"{label} must be an int: got {floor!r}")
+    return floor
+
+
+def _check_point(point, label: str = "point") -> tuple[float, float]:
+    """An (x, y) survey position whole: a list/tuple of exactly
+    two finite numbers. Anything else used to become a cell key
+    verbatim — nan, inf, string and 1-/3-tuples included."""
+    if not isinstance(point, (list, tuple)) or len(point) != 2:
+        raise ValueError(
+            f"{label} must be an (x, y) pair: got {point!r}")
+    _check_finite_number(point[0], f"{label} x")
+    _check_finite_number(point[1], f"{label} y")
+    return (point[0], point[1])
+
+
+def _check_steps(steps, known_ids, *, dimension=None):
+    """Walked survey steps whole, before any of them is used.
+
+    ``steps`` must be a list/tuple of mappings carrying exactly
+    ``true`` and ``rssi`` (extra keys used to be silently dropped,
+    missing ones crashed with KeyError). ``true`` is ``(x, y)``
+    for a single-floor survey or ``(x, y, floor)`` multi-floor;
+    with ``dimension=None`` either is accepted but every step
+    must agree — a mixed survey used to build a map with 3-tuple
+    cells, or crash unpacking. ``rssi`` must be a non-empty
+    mapping of known beacon ids to finite readings: an unknown
+    id or a nan used to be dropped or averaged in silently,
+    depending on the surface.
+
+    Returns ``(dimension, [(true, rssi), ...])`` normalised
+    copies, dimension 2 or 3 (2 for an empty survey).
+    """
+    if not isinstance(steps, (list, tuple)):
+        raise ValueError(
+            f"steps must be a list of survey steps: got {steps!r}")
+    known = set(known_ids)
+    checked = []
+    for index, step in enumerate(steps):
+        label = f"step {index}"
+        if not isinstance(step, Mapping):
+            raise ValueError(
+                f"{label} must be a mapping with 'true' and 'rssi': "
+                f"got {step!r}")
+        if set(step) != {"true", "rssi"}:
+            raise ValueError(
+                f"{label} must carry exactly 'true' and 'rssi': "
+                f"got keys {sorted(map(repr, step))}")
+        true = step["true"]
+        if not isinstance(true, (list, tuple)) or len(true) not in (2, 3):
+            raise ValueError(
+                f"{label} 'true' must be (x, y) or (x, y, floor): "
+                f"got {true!r}")
+        if dimension is None:
+            dimension = len(true)
+        elif len(true) != dimension:
+            raise ValueError(
+                f"{label} 'true' has {len(true)} components, the "
+                f"survey so far has {dimension}: mixed single- and "
+                f"multi-floor steps do not build one map")
+        point = _check_point(true[:2], f"{label} 'true'")
+        if dimension == 3:
+            point = point + (_check_floor(
+                true[2], f"{label} 'true' floor"),)
+        rssi = step["rssi"]
+        _check_rssi(rssi, known, label=f"{label} 'rssi'",
+                    reject_unknown=True)
+        if not rssi:
+            raise ValueError(
+                f"{label} 'rssi' is empty: a survey stop that "
+                f"heard no beacon records nothing")
+        checked.append((point, dict(rssi)))
+    return (dimension or 2), checked
+
+
+def _check_exact_keys(data, required, optional=(), label="dict"):
+    """A serialised dict's keys whole: required present, nothing
+    unknown silently dropped on the way back out."""
+    if not isinstance(data, Mapping):
+        raise ValueError(f"{label} must be a mapping: got {data!r}")
+    keys = set(data)
+    missing = [key for key in required if key not in keys]
+    if missing:
+        raise ValueError(f"{label} is missing keys: {missing}")
+    unknown = keys - set(required) - set(optional)
+    if unknown:
+        raise ValueError(
+            f"{label} has unknown keys: {sorted(map(repr, unknown))}")
+
+
 class FingerprintMap:
     """A radio map: one averaged RSSI vector per surveyed cell."""
 
     def __init__(self, beacon_ids: list[str]):
-        if not beacon_ids:
-            raise ValueError("fingerprinting needs at least one beacon")
-        if len(set(beacon_ids)) != len(beacon_ids):
-            raise ValueError("beacon ids must be unique")
-        self.beacon_ids = list(beacon_ids)
+        self.beacon_ids = _check_beacon_ids(beacon_ids)
         # cell -> (sums, counts): per-beacon RSSI sum and the number
         # of samples that actually heard that beacon, so a beacon
         # unheard at a cell is simply absent from its fingerprint
@@ -106,17 +251,35 @@ class FingerprintMap:
         ``observations`` maps beacon id to RSSI in dBm. A beacon
         missing from the sample is not recorded for that sample, so
         every cell's fingerprint covers only the beacons heard there.
+
+        The sample is validated whole before any sum moves
+        (v0.131.0): a nan/inf/bool RSSI used to be averaged into
+        the cell, a string RSSI crashed after the beacons before
+        it had already been summed, a nan/string/wrong-length
+        point became a cell key verbatim, and an empty sample
+        created a phantom cell with no fingerprint.
         """
-        for beacon_id in observations:
-            if beacon_id not in self.beacon_ids:
-                raise ValueError(f"unknown beacon id: {beacon_id!r}")
+        point = _check_point(point)
+        _check_rssi(observations, self.beacon_ids,
+                    label="observations", reject_unknown=True)
+        if not observations:
+            raise ValueError(
+                "observations is empty: a sample that heard no "
+                "beacon records nothing")
         sums, counts = self._cells.get(
             point, ([0.0] * len(self.beacon_ids), [0] * len(self.beacon_ids)))
+        # Build the new sums before committing any of them, so an
+        # overflowing total rejects the sample whole too.
+        new_sums = list(sums)
+        new_counts = list(counts)
         for i, beacon_id in enumerate(self.beacon_ids):
             if beacon_id in observations:
-                sums[i] += observations[beacon_id]
-                counts[i] += 1
-        self._cells[point] = (sums, counts)
+                new_sums[i] += observations[beacon_id]
+                _check_finite_number(
+                    new_sums[i],
+                    f"accumulated rssi for beacon {beacon_id!r}")
+                new_counts[i] += 1
+        self._cells[point] = (new_sums, new_counts)
 
     @classmethod
     def from_survey(cls, beacon_ids: list[str],
@@ -125,11 +288,16 @@ class FingerprintMap:
 
         ``steps`` is a list of ``{"true": (x, y), "rssi": {id: rssi}}``
         dicts — exactly the shape ``simulate_walk`` returns, so a
-        simulated survey doubles as a test of the matcher.
+        simulated survey doubles as a test of the matcher. The
+        whole survey is validated before the first cell is built
+        (v0.131.0), so a bad step anywhere rejects the build
+        instead of leaving a half-built map behind.
         """
         radio_map = cls(beacon_ids)
-        for step in steps:
-            radio_map.add(step["true"], step["rssi"])
+        _, checked = _check_steps(steps, radio_map.beacon_ids,
+                                  dimension=2)
+        for point, rssi in checked:
+            radio_map.add(point, rssi)
         return radio_map
 
     @property
@@ -232,19 +400,59 @@ class FingerprintMap:
 
     @classmethod
     def from_dict(cls, data: dict) -> "FingerprintMap":
-        """Rebuild a map from ``to_dict`` output. Lossless."""
-        if not isinstance(data, dict) or "beacon_ids" not in data:
-            raise ValueError("not a fingerprint map dict")
+        """Rebuild a map from ``to_dict`` output. Lossless.
+
+        Validated whole (v0.131.0): sums used to be coerced with
+        ``float()`` (a string or bool sum loaded, a nan sum made
+        a nan fingerprint), counts truncated with ``int()`` (1.9
+        loaded as 1, a negative count silently dropped the
+        beacon, a zero count hid a non-zero sum), a duplicated
+        cell silently overwrote the first, and unknown keys were
+        dropped. Now sums must be finite numbers, counts
+        non-negative ints with a zero count only beside a zero
+        sum, every cell must record at least one sample, and
+        points must be unique.
+        """
+        _check_exact_keys(data, ("beacon_ids", "cells"),
+                          label="fingerprint map dict")
         radio_map = cls(data["beacon_ids"])
-        for cell in data.get("cells", []):
-            point = (cell["point"][0], cell["point"][1])
-            sums = [float(s) for s in cell["sums"]]
-            counts = [int(c) for c in cell["counts"]]
-            if len(sums) != len(radio_map.beacon_ids) or \
-                    len(counts) != len(radio_map.beacon_ids):
+        cells = data["cells"]
+        if not isinstance(cells, (list, tuple)):
+            raise ValueError(
+                f"fingerprint map cells must be a list: {cells!r}")
+        width = len(radio_map.beacon_ids)
+        for index, cell in enumerate(cells):
+            label = f"fingerprint cell {index}"
+            _check_exact_keys(cell, ("point", "sums", "counts"),
+                              label=label)
+            point = _check_point(cell["point"], f"{label} point")
+            if point in radio_map._cells:
+                raise ValueError(
+                    f"duplicate fingerprint cell at {point!r}")
+            sums, counts = cell["sums"], cell["counts"]
+            if (not isinstance(sums, (list, tuple))
+                    or not isinstance(counts, (list, tuple))
+                    or len(sums) != width or len(counts) != width):
                 raise ValueError(
                     "fingerprint cell does not match the beacon list")
-            radio_map._cells[point] = (sums, counts)
+            for beacon_id, total, count in zip(
+                    radio_map.beacon_ids, sums, counts):
+                _check_finite_number(
+                    total, f"{label} sum for beacon {beacon_id!r}")
+                if (not isinstance(count, int)
+                        or isinstance(count, bool) or count < 0):
+                    raise ValueError(
+                        f"{label} count for beacon {beacon_id!r} "
+                        f"must be a non-negative int: {count!r}")
+                if count == 0 and total != 0:
+                    raise ValueError(
+                        f"{label} sum for beacon {beacon_id!r} is "
+                        f"{total!r} with a sample count of 0")
+            if not any(counts):
+                raise ValueError(
+                    f"{label} records no samples at {point!r}")
+            radio_map._cells[point] = (
+                [float(total) for total in sums], list(counts))
         return radio_map
 
 
@@ -255,7 +463,11 @@ def build_fingerprint_map(beacons, steps: list[dict]) -> FingerprintMap:
     of ``{"true": (x, y), "rssi": {id: rssi}}`` dicts — exactly the
     shape ``simulate_walk`` returns. A convenience wrapper around
     ``FingerprintMap.from_survey`` matching ``calibrate_survey``.
+    The beacons are validated whole too (v0.131.0): a non-Beacon
+    used to crash with AttributeError, and duplicate ids across
+    the list were only caught by accident of the map's own check.
     """
+    beacons = _check_beacons(beacons)
     return FingerprintMap.from_survey([b.id for b in beacons], steps)
 
 
@@ -280,13 +492,29 @@ class MultiFloorFingerprintMap:
     """
 
     def __init__(self, floor_maps: dict[int, FingerprintMap]):
-        if not floor_maps:
+        # Validated whole (v0.131.0): a bool/nan/string floor and
+        # a non-map value used to be stored verbatim and crash or
+        # misclassify later, and one beacon id on two floors made
+        # a single reading ambiguous.
+        if not isinstance(floor_maps, Mapping) or not floor_maps:
             raise ValueError(
                 "multi-floor fingerprinting needs at least one floor")
+        seen_ids: set[str] = set()
         for floor, radio_map in floor_maps.items():
+            _check_floor(floor)
+            if not isinstance(radio_map, FingerprintMap):
+                raise ValueError(
+                    f"floor {floor} map is not a FingerprintMap: "
+                    f"{radio_map!r}")
             if len(radio_map) == 0:
                 raise ValueError(
                     f"floor {floor} has an empty fingerprint map")
+            overlap = seen_ids & set(radio_map.beacon_ids)
+            if overlap:
+                raise ValueError(
+                    f"beacon ids on more than one floor: "
+                    f"{sorted(overlap)}")
+            seen_ids |= set(radio_map.beacon_ids)
         self._maps = dict(floor_maps)
 
     @property
@@ -314,21 +542,39 @@ class MultiFloorFingerprintMap:
         survey step's cross-floor readings (heard through the slab)
         are dropped for the map of the floor the step was walked on,
         so each floor's fingerprints describe only its own beacons.
+
+        The whole survey is validated first (v0.131.0): an unknown
+        beacon id, a nan reading or a bool floor used to be
+        dropped or averaged in silently, a step walked on a floor
+        with no beacons vanished, and a step hearing only other
+        floors' beacons created a phantom cell that made its
+        floor look surveyed. Cross-floor readings of known
+        beacons are still dropped, as documented above; a step
+        with no own-floor reading simply records no cell, and a
+        floor left with no recorded cell is an error.
         """
+        beacons = _check_beacons(beacons)
+        _, checked = _check_steps(
+            steps, [b.id for b in beacons], dimension=3)
         by_floor: dict[int, list] = {}
         for beacon in beacons:
             by_floor.setdefault(beacon.floor, []).append(beacon)
+        for (x, y, step_floor), _rssi in checked:
+            if step_floor not in by_floor:
+                raise ValueError(
+                    f"survey step on floor {step_floor}, which has "
+                    f"no beacons")
         floor_maps: dict[int, FingerprintMap] = {}
         for floor, floor_beacons in by_floor.items():
             floor_ids = [b.id for b in floor_beacons]
             radio_map = FingerprintMap(floor_ids)
-            for step in steps:
-                x, y, step_floor = step["true"]
+            for (x, y, step_floor), rssi in checked:
                 if step_floor != floor:
                     continue
-                radio_map.add((x, y), {bid: rssi for bid, rssi in
-                                       step["rssi"].items()
-                                       if bid in floor_ids})
+                own = {bid: value for bid, value in rssi.items()
+                       if bid in floor_ids}
+                if own:
+                    radio_map.add((x, y), own)
             if len(radio_map) == 0:
                 raise ValueError(
                     f"no survey steps for floor {floor}")
@@ -434,13 +680,28 @@ class MultiFloorFingerprintMap:
 
     @classmethod
     def from_dict(cls, data: dict) -> "MultiFloorFingerprintMap":
-        """Rebuild the per-floor maps from ``to_dict`` output. Lossless."""
-        if not isinstance(data, dict) or "floors" not in data:
-            raise ValueError("not a multi-floor fingerprint map dict")
+        """Rebuild the per-floor maps from ``to_dict`` output. Lossless.
+
+        Validated whole (v0.131.0): the floor used to be coerced
+        with ``int()`` (a bool, a fractional or a string floor
+        loaded as a different floor) and a duplicated floor
+        silently overwrote the first map.
+        """
+        _check_exact_keys(data, ("floors",),
+                          label="multi-floor fingerprint map dict")
+        entries = data["floors"]
+        if not isinstance(entries, (list, tuple)) or not entries:
+            raise ValueError(
+                "multi-floor fingerprinting needs at least one floor")
         floor_maps = {}
-        for entry in data["floors"]:
-            floor_maps[int(entry["floor"])] = FingerprintMap.from_dict(
-                entry["map"])
+        for index, entry in enumerate(entries):
+            _check_exact_keys(entry, ("floor", "map"),
+                              label=f"floor entry {index}")
+            floor = _check_floor(entry["floor"],
+                                 f"floor entry {index} floor")
+            if floor in floor_maps:
+                raise ValueError(f"duplicate floor {floor} in map dict")
+            floor_maps[floor] = FingerprintMap.from_dict(entry["map"])
         return cls(floor_maps)
 
 

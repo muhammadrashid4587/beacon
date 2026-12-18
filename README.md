@@ -417,7 +417,28 @@ validates the whole input first and raises `ValueError` — a
 rejected estimate moves no floor and no filter, a rejected
 walk leaves the previous track intact — while unknown beacon
 ids still raise, this family's convention, unlike the stream's
-ignore.
+ignore. The survey/map-building surfaces got the same audit in
+v0.131.0: an inf `grid_points` width hung forever and a nan
+one made nan cells, a nan RSSI or position in a survey step was
+averaged into a fingerprint cell, a string RSSI crashed `add`
+after the beacons before it had already been summed, an empty
+sample created a phantom cell, a multi-floor step on a floor
+with no beacons (or hearing only other floors' beacons) was
+silently dropped, calibration fitted `(nan, nan)` constants
+and swallowed every error as "too little data" (so a
+multi-floor survey silently calibrated nothing), and the
+`from_dict` loaders coerced strings, truncated fractional
+counts, let duplicate cells/floors/beacons overwrite or share,
+dropped unknown keys, and loaded a radio map for different
+beacons than the survey's. `Beacon` itself, `grid_points`, the
+fingerprint maps' construction/`add`/`from_survey`/`from_dict`,
+the calibration fits and `Survey` (build, direct construction,
+import and export) now validate the whole input first and
+raise `ValueError` — a rejected sample changes no cell, a
+rejected survey builds no map — while cross-floor readings
+still drop out of a floor's fingerprints, a beacon with too
+little calibration data is still left unchanged, and map-only
+and steps-only surveys still round-trip.
 
 Use it as a library:
 
@@ -492,7 +513,13 @@ engine = PositioningEngine(calibrated)
 `(rssi_at_1m, n)` from `(distance, rssi)` pairs directly. A beacon
 with too little survey data (fewer than two distinct distances) is
 left unchanged, and a fit is rejected when RSSI does not decrease
-with distance.
+with distance. Since v0.131.0 the whole survey is validated
+before any beacon is fitted — finite positions and readings,
+known beacon ids, single-floor steps — so invalid input raises
+`ValueError` instead of fitting `(nan, nan)` constants or being
+swallowed as "too little data"; a stop at the beacon's own
+position fits at the model's minimum distance instead of
+silently leaving that beacon uncalibrated.
 
 ## Fingerprinting
 
@@ -528,7 +555,13 @@ in for readings, `k` an int of at least 1, unknown ids still
 raising — on `locate`/`nearest` and on the multi-floor map's
 `classify_floor`/`locate`/`locate_with_floor` alike, instead of
 a nan position, an inf crash, or a floor classified at
-confidence 1.0 on a nan distance.
+confidence 1.0 on a nan distance. Since v0.131.0 building the
+map is audited the same way: `grid_points`, the map
+constructors, `add`, `from_survey`/`build_*_fingerprint_map`
+and `from_dict` validate the whole input first, so a nan step
+is rejected instead of averaged into a cell, a rejected sample
+changes no cell, and a step hearing only other floors' beacons
+records no phantom cell.
 
 Measured accuracy (simulator, 2 dB RSSI noise, 2 m grid): mean
 error about 2.1 m with a noisy survey, comparable to trilateration's
@@ -1674,7 +1707,11 @@ A survey imported without a map (`Survey(beacons, steps)`,
 map-only survey (no steps) still locates. Multi-floor surveys
 round-trip the same way, one map per floor. `Survey.from_dict`
 rejects files that are not beacon surveys and versions it does
-not understand, instead of loading garbage. `calibrated_beacons()`
+not understand, instead of loading garbage — and since
+v0.131.0 the whole file is validated (finite beacon/step/map
+values, unique beacons, no unknown keys, a radio map matching
+the survey's beacons and floors), as is direct `Survey`
+construction and export. `calibrated_beacons()`
 fits the beacons from the survey's steps; it refuses multi-floor
 surveys, whose cross-floor readings would corrupt the fit.
 
@@ -2896,7 +2933,26 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   position or floor confidence, a floor switch committed
   before trilateration raised, or a half-fed filter after
   `smooth_walk` reset the engine. Unknown beacon ids still
-  raise on these surfaces.
+  raise on these surfaces. The survey/map-building surfaces
+  were audited the same way in v0.131.0: `Beacon`,
+  `grid_points`, the fingerprint maps'
+  construction/`add`/`from_survey`/`from_dict`, the
+  calibration fits (`fit_path_loss`, `calibrate_beacon`,
+  `calibrate_survey`) and `Survey` build/construction/import/
+  export validate the whole input — finite positions, RSSI
+  and calibration constants, unique non-empty beacon ids, an
+  int floor, steps of one consistent shape hearing only known
+  beacons, exact serialised keys, non-negative int sample
+  counts — before any of it is used, so a rejected sample
+  raises `ValueError` and changes no cell and a rejected
+  survey builds no map, instead of an inf grid hanging, a nan
+  step averaged into a fingerprint, a half-summed sample, a
+  phantom cell, `(nan, nan)` calibration constants, or a
+  loader coercing/truncating/overwriting its way to a
+  different survey than the file described. Cross-floor
+  readings still drop from a floor's fingerprints, an
+  unfittable beacon is still left unchanged, and map-only /
+  steps-only surveys still round-trip.
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`

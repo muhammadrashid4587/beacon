@@ -31,6 +31,14 @@ samples added after an import are averaged with the original
 weights. JSON floats round-trip exactly in Python, so the
 restored survey locates identically to the original.
 
+Construction and import validate the whole survey before any of
+it is kept (v0.131.0): a nan beacon coordinate, step position or
+RSSI, a duplicate beacon, a step hearing an unknown beacon, a
+mixed single-/multi-floor walk, a radio map whose beacons or
+floors do not match the survey's, and unknown keys in the file
+all used to load or build silently and poison (or quietly lose
+part of) the survey; they now raise ValueError.
+
 Pure standard library, no dependencies.
 """
 
@@ -40,6 +48,8 @@ import json
 from .beacon import Beacon
 from .calibration import calibrate_survey
 from .fingerprint import (FingerprintMap, MultiFloorFingerprintMap,
+                          _check_beacons, _check_exact_keys,
+                          _check_steps,
                           build_fingerprint_map,
                           build_multifloor_fingerprint_map)
 
@@ -58,11 +68,66 @@ class Survey:
     the fingerprint map built from those steps, or ``None`` when
     the survey was imported without one — ``fingerprint_map()``
     rebuilds it on demand in that case.
+
+    Validated whole at construction (v0.131.0), whichever door
+    the survey came through — ``build``, ``from_dict`` or direct
+    construction: beacons unique, steps one consistent shape
+    hearing only known beacons at finite positions, a stored
+    radio map of the matching kind whose beacon ids (per floor)
+    are exactly the survey's, and multi-floor steps only on
+    floors that have beacons. The steps are copied, so mutating
+    the caller's dicts afterwards does not rewrite the survey.
+    A map-only survey (no steps) and a steps-only survey (no
+    map) are both still valid.
     """
 
     beacons: list[Beacon]
     steps: list[dict]
     radio_map: FingerprintMap | MultiFloorFingerprintMap | None = None
+
+    def __post_init__(self):
+        self.beacons = _check_beacons(self.beacons)
+        dimension, checked = _check_steps(
+            self.steps, [b.id for b in self.beacons])
+        self.steps = [{"true": true, "rssi": rssi}
+                      for true, rssi in checked]
+        beacon_floors = {b.floor for b in self.beacons}
+        if checked and dimension == 3:
+            for true, _rssi in checked:
+                if true[2] not in beacon_floors:
+                    raise ValueError(
+                        f"survey step on floor {true[2]}, which "
+                        f"has no beacons")
+        if self.radio_map is None:
+            return
+        if isinstance(self.radio_map, MultiFloorFingerprintMap):
+            if checked and dimension != 3:
+                raise ValueError(
+                    "multi-floor radio map with single-floor steps")
+            expected = {}
+            for beacon in self.beacons:
+                expected.setdefault(beacon.floor, set()).add(beacon.id)
+            actual = {floor: set(radio_map.beacon_ids)
+                      for floor, radio_map
+                      in self.radio_map.maps.items()}
+            if actual != expected:
+                raise ValueError(
+                    "radio map floors/beacons do not match the "
+                    f"survey beacons: map {actual}, survey {expected}")
+        elif isinstance(self.radio_map, FingerprintMap):
+            if checked and dimension != 2:
+                raise ValueError(
+                    "single-floor radio map with multi-floor steps")
+            if set(self.radio_map.beacon_ids) != {
+                    b.id for b in self.beacons}:
+                raise ValueError(
+                    "radio map beacons do not match the survey "
+                    f"beacons: map {self.radio_map.beacon_ids}, "
+                    f"survey {[b.id for b in self.beacons]}")
+        else:
+            raise ValueError(
+                f"radio_map is not a fingerprint map: "
+                f"{self.radio_map!r}")
 
     @classmethod
     def build(cls, beacons: list[Beacon], steps: list[dict]) -> "Survey":
@@ -70,9 +135,12 @@ class Survey:
 
         Single-floor steps (``"true"`` is ``(x, y)``) build a
         ``FingerprintMap``; multi-floor steps (``(x, y, floor)``)
-        build a ``MultiFloorFingerprintMap``.
+        build a ``MultiFloorFingerprintMap``. The whole survey
+        is validated before the map is built (v0.131.0): a mixed
+        walk used to build 3-tuple cells or crash unpacking,
+        depending on which shape came first.
         """
-        survey = cls(list(beacons), list(steps))
+        survey = cls(beacons, steps)
         survey.radio_map = survey.fingerprint_map()
         return survey
 
@@ -107,15 +175,22 @@ class Survey:
         return calibrate_survey(self.beacons, self.steps)
 
     def to_dict(self) -> dict:
-        """Serialise the survey to plain JSON-ready data."""
+        """Serialise the survey to plain JSON-ready data.
+
+        Re-validates first (v0.131.0): the dataclass is mutable,
+        and a survey edited into a nan coordinate or an unknown
+        beacon after construction used to serialise that garbage
+        (``json`` writes bare ``NaN``) instead of failing here.
+        """
+        survey = Survey(self.beacons, self.steps, self.radio_map)
         radio_map = None
-        if self.radio_map is not None:
-            if isinstance(self.radio_map, MultiFloorFingerprintMap):
+        if survey.radio_map is not None:
+            if isinstance(survey.radio_map, MultiFloorFingerprintMap):
                 radio_map = {"kind": "multi-floor",
-                             "map": self.radio_map.to_dict()}
+                             "map": survey.radio_map.to_dict()}
             else:
                 radio_map = {"kind": "single",
-                             "map": self.radio_map.to_dict()}
+                             "map": survey.radio_map.to_dict()}
         return {
             "format": FORMAT,
             "version": FORMAT_VERSION,
@@ -124,52 +199,77 @@ class Survey:
                  "rssi_at_1m": b.rssi_at_1m,
                  "path_loss_exponent": b.path_loss_exponent,
                  "floor": b.floor}
-                for b in self.beacons
+                for b in survey.beacons
             ],
             "steps": [
                 {"true": list(step["true"]),
                  "rssi": dict(step["rssi"])}
-                for step in self.steps
+                for step in survey.steps
             ],
             "radio_map": radio_map,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Survey":
-        """Rebuild a survey from ``to_dict`` output. Lossless."""
-        if not isinstance(data, dict) or data.get("format") != FORMAT:
+        """Rebuild a survey from ``to_dict`` output. Lossless.
+
+        Validated whole (v0.131.0): a bool version loaded as
+        version 1, string/nan beacon fields and step readings
+        loaded verbatim, duplicate beacons shared an id, unknown
+        keys at every level were silently dropped (and lost on
+        re-save), and a radio map for different beacons than the
+        survey's loaded without a word. ``steps`` and
+        ``radio_map`` may still be omitted (map-only and
+        steps-only surveys), and a beacon's calibration fields
+        keep their defaults when omitted.
+        """
+        _check_exact_keys(
+            data, ("format", "version", "beacons"),
+            optional=("steps", "radio_map"), label="survey dict")
+        if data["format"] != FORMAT:
             raise ValueError("not a beacon survey file")
-        if data.get("version") != FORMAT_VERSION:
+        version = data["version"]
+        if (not isinstance(version, int) or isinstance(version, bool)
+                or version != FORMAT_VERSION):
             raise ValueError(
                 f"unsupported survey format version: "
-                f"{data.get('version')!r} (expected {FORMAT_VERSION})")
-        beacons = [Beacon(b["id"], b["x"], b["y"],
-                          rssi_at_1m=b.get("rssi_at_1m", -59.0),
-                          path_loss_exponent=b.get("path_loss_exponent", 2.0),
-                          floor=b.get("floor", 0))
-                   for b in data.get("beacons", [])]
-        if not beacons:
-            raise ValueError("a survey needs at least one beacon")
-        steps = [{"true": tuple(step["true"]),
-                  "rssi": dict(step["rssi"])}
-                 for step in data.get("steps", [])]
+                f"{version!r} (expected {FORMAT_VERSION})")
+        raw_beacons = data["beacons"]
+        if not isinstance(raw_beacons, (list, tuple)):
+            raise ValueError(
+                f"survey beacons must be a list: {raw_beacons!r}")
+        beacons = []
+        for index, entry in enumerate(raw_beacons):
+            _check_exact_keys(
+                entry, ("id", "x", "y"),
+                optional=("rssi_at_1m", "path_loss_exponent", "floor"),
+                label=f"survey beacon {index}")
+            beacons.append(Beacon(
+                entry["id"], entry["x"], entry["y"],
+                rssi_at_1m=entry.get("rssi_at_1m", -59.0),
+                path_loss_exponent=entry.get("path_loss_exponent", 2.0),
+                floor=entry.get("floor", 0)))
+        steps = data.get("steps", [])
         radio_map = None
         raw_map = data.get("radio_map")
         if raw_map is not None:
-            if raw_map.get("kind") == "multi-floor":
+            _check_exact_keys(raw_map, ("kind", "map"),
+                              label="survey radio_map")
+            if raw_map["kind"] == "multi-floor":
                 radio_map = MultiFloorFingerprintMap.from_dict(
                     raw_map["map"])
-            elif raw_map.get("kind") == "single":
+            elif raw_map["kind"] == "single":
                 radio_map = FingerprintMap.from_dict(raw_map["map"])
             else:
                 raise ValueError(
-                    f"unknown radio map kind: {raw_map.get('kind')!r}")
+                    f"unknown radio map kind: {raw_map['kind']!r}")
         return cls(beacons, steps, radio_map)
 
     def save(self, path: str) -> None:
         """Write the survey to ``path`` as JSON."""
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump(self.to_dict(), handle, indent=2)
+            json.dump(self.to_dict(), handle, indent=2,
+                      allow_nan=False)
             handle.write("\n")
 
     @classmethod
