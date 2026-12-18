@@ -1822,6 +1822,167 @@ class RewalkConfirmation:
         }
 
 
+# --- confirm_battery_sag input audit (v0.144.0) ------------------
+# Following the filter constructor audit (v0.143.0): the re-walk
+# confirmation still took both classifications on trust. A
+# non-classification crashed with AttributeError; an int or empty
+# id, a bogus verdict and a re-walk from another floor confirmed
+# anyway (a bogus re-walk verdict corroborated through the mean
+# leg, which only excludes ``moved``); a nan telemetry fell
+# through both bars into a middle-band inconclusive, an inf one
+# confirmed, a bool read as 1.0 dB, a string crashed with
+# TypeError and an int too large to convert crashed formatting
+# the reason with OverflowError; a nan/inf/bool mean, a nan or
+# out-of-range distance correlation and a nan/inf/negative peer
+# excess all confirmed (nan compares False to everything, so
+# every gate read as passed or untriggered); report sequences
+# took bools, floats and negatives, a reversed span read as a
+# short-span inconclusive, and a negative/bool/string report
+# count rode through onto the confirmation. Fields the outcome
+# never reads were unchecked too, so a nan ``samples`` or
+# ``residual_std_db`` confirmed, and a bad re-walk behind a
+# non-sag first verdict (or no telemetry) was never looked at.
+# Both classifications are now validated whole first — the same
+# field standard the export/load audit (v0.137.0) enforces on a
+# classification in a track row — and raise ValueError before
+# any outcome exists, while every shape the monitor and the
+# hand-built test classifications legitimately pass still
+# confirms, refutes or reads inconclusive as before: int
+# numbers, None optional evidence, a zero-sample unheard
+# verdict and a non-sag first verdict included.
+
+_VERDICTS = ("healthy", "battery-sag", "moved", "noisy",
+             "uncertain")
+
+
+def _check_classification_number(value, label: str,
+                                 kind: str = "finite") -> None:
+    """One classification number: finite, and in its range.
+
+    ``_check_finite_number`` rejects bools, strings and
+    nan/inf, but ``math.isfinite`` on an int too large to
+    convert raises OverflowError, so that is folded into the
+    same ValueError here (as in the filter audit).
+    """
+    if (not isinstance(value, (int, float))
+            or isinstance(value, bool)):
+        raise ValueError(
+            f"{label} must be a finite number: got {value!r}")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise ValueError(
+            f"{label} must be a finite number: got {value!r}")
+    if kind == "nonnegative" and value < 0:
+        raise ValueError(
+            f"{label} must not be negative: got {value!r}")
+    if kind == "correlation" and not -1.0 <= value <= 1.0:
+        raise ValueError(
+            f"{label} must be in [-1.0, 1.0]: got {value!r}")
+
+
+def _check_classification_count(value, label: str) -> None:
+    if (not isinstance(value, int) or isinstance(value, bool)
+            or value < 0):
+        raise ValueError(
+            f"{label} must be an int of at least 0: "
+            f"got {value!r}")
+
+
+def _check_classification(value, label: str) -> None:
+    """One classification whole, before any outcome exists."""
+    if not isinstance(value, DriftClassification):
+        raise ValueError(
+            f"{label} must be a DriftClassification: "
+            f"got {value!r}")
+    if not isinstance(value.id, str) or not value.id:
+        raise ValueError(
+            f"{label} id must be a non-empty string: "
+            f"got {value.id!r}")
+    if (not isinstance(value.floor, int)
+            or isinstance(value.floor, bool)):
+        raise ValueError(
+            f"{label} floor must be an int: got {value.floor!r}")
+    if value.verdict not in _VERDICTS:
+        raise ValueError(
+            f"{label} verdict must be one of {_VERDICTS}: "
+            f"got {value.verdict!r}")
+    _check_classification_number(
+        value.mean_residual_db, f"{label} mean_residual_db")
+    _check_classification_number(
+        value.residual_std_db, f"{label} residual_std_db",
+        "nonnegative")
+    _check_classification_number(
+        value.time_slope_db_per_step,
+        f"{label} time_slope_db_per_step")
+    _check_classification_number(
+        value.time_correlation, f"{label} time_correlation",
+        "correlation")
+    _check_classification_count(
+        value.revisit_pairs, f"{label} revisit_pairs")
+    _check_classification_count(value.samples, f"{label} samples")
+    if not isinstance(value.reason, str) or not value.reason:
+        raise ValueError(
+            f"{label} reason must be a non-empty string: "
+            f"got {value.reason!r}")
+    for field, kind in (
+            ("revisit_delta_db", "finite"),
+            ("level_drop_db", "finite"),
+            ("level_drop_se_db", "nonnegative"),
+            ("late_decline_db", "finite"),
+            ("spread_growth_db", "finite"),
+            ("early_revisit_delta_db", "finite"),
+            ("mid_first_spread_growth_db", "finite"),
+            ("first_third_spread_db", "nonnegative"),
+            ("acceleration_db_per_step", "finite"),
+            ("window_span_m", "nonnegative"),
+            ("detrended_residual_std_db", "nonnegative"),
+            ("battery_telemetry_loss_db", "finite"),
+            ("residual_distance_correlation", "correlation"),
+            ("peer_excess_spread_db", "nonnegative")):
+        optional = getattr(value, field)
+        if optional is not None:
+            _check_classification_number(
+                optional, f"{label} {field}", kind)
+    for field in ("long_history_readings", "battery_report_count",
+                  "battery_report_first_seq",
+                  "battery_report_last_seq"):
+        optional = getattr(value, field)
+        if optional is not None:
+            _check_classification_count(
+                optional, f"{label} {field}")
+    if (value.battery_report_first_seq is not None
+            and value.battery_report_last_seq is not None
+            and value.battery_report_last_seq
+            < value.battery_report_first_seq):
+        raise ValueError(
+            f"{label} battery_report_last_seq "
+            f"({value.battery_report_last_seq!r}) is before "
+            f"battery_report_first_seq "
+            f"({value.battery_report_first_seq!r})")
+
+
+def _check_confirm_inputs(first, rewalk) -> None:
+    """Both classifications whole, then that they are one beacon
+    on one floor, before any outcome exists — so a bad re-walk
+    cannot hide behind a non-sag first verdict or missing
+    telemetry, and a verdict from another floor is not confirmed
+    against this floor's re-walk."""
+    _check_classification(first, "first")
+    _check_classification(rewalk, "rewalk")
+    if first.id != rewalk.id:
+        raise ValueError(
+            "re-walk confirmation needs the same beacon on both "
+            f"walks: got {first.id!r} and {rewalk.id!r}")
+    if first.floor != rewalk.floor:
+        raise ValueError(
+            "re-walk confirmation needs the same floor on both "
+            f"walks: beacon {first.id!r} first read on floor "
+            f"{first.floor}, re-walk on floor {rewalk.floor}")
+
+
 def confirm_battery_sag(first: DriftClassification,
                         rewalk: DriftClassification
                         ) -> RewalkConfirmation:
@@ -1897,12 +2058,18 @@ def confirm_battery_sag(first: DriftClassification,
     watched long enough (measured v0.107.0). A first verdict
     that is not ``battery-sag`` has nothing to confirm and is
     inconclusive by construction. The two classifications must
-    name the same beacon.
+    name the same beacon on the same floor.
+
+    Both classifications are validated whole first (v0.144.0)
+    and raise ValueError before any outcome exists — a bogus
+    verdict, a nan/inf/bool telemetry, mean, correlation or
+    peer excess, a malformed report count/sequence, or any
+    other field outside the standard a classification in a
+    track row already meets — so a bad input fails where it
+    was made instead of confirming, refuting or reading
+    inconclusive on numbers that were never measured.
     """
-    if first.id != rewalk.id:
-        raise ValueError(
-            "re-walk confirmation needs the same beacon on both "
-            f"walks: got {first.id!r} and {rewalk.id!r}")
+    _check_confirm_inputs(first, rewalk)
     telemetry = rewalk.battery_telemetry_loss_db
 
     def outcome(name: str, reason: str) -> RewalkConfirmation:

@@ -651,6 +651,28 @@ Both constructors now validate the whole input first and
 raise `ValueError` before any state exists, while a window of
 1, int noises and a tiny positive noise still construct and
 update.
+`confirm_battery_sag` got the same audit in v0.144.0: both
+classifications were taken on trust, so a non-classification
+crashed with AttributeError, an int or empty id, a bogus
+verdict and a re-walk from another floor confirmed anyway, a
+nan telemetry fell through both bars into a middle-band
+inconclusive while an inf one confirmed, a bool read as
+1.0 dB, a string crashed with TypeError and an int too large
+to convert crashed formatting the reason with OverflowError,
+a nan/inf/bool mean, a nan or out-of-range distance
+correlation and a nan/inf/negative peer excess all confirmed
+(nan compares False to everything, so every gate read as
+passed or untriggered), report sequences took bools, floats
+and negatives, a reversed span read as a short-span
+inconclusive, and a negative/bool/string report count rode
+through onto the confirmation — and fields the outcome never
+reads, or a bad re-walk behind a non-sag first verdict, were
+never looked at. Both classifications are now validated
+whole first, to the same field standard a classification in
+a track row already meets, and raise `ValueError` before any
+outcome exists, while int numbers, None optional evidence, a
+zero-sample unheard verdict and a non-sag first verdict
+still confirm, refute or read inconclusive as before.
 
 Use it as a library:
 
