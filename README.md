@@ -459,7 +459,23 @@ no steps — while a step that heard nothing still counts as
 dead-beacon evidence, the simulator's `battery` step key stays
 ignored by the health check, and a stop at a beacon's own
 position is scored (and simulated) at the model's minimum
-distance instead of crashing.
+distance instead of crashing. The deployment planner and the
+replacement schedule got the same audit in v0.133.0: a nan loss
+threshold forecast nan hours to it, an inf noise threshold
+forecast never, a bool level read as a full cell, an empty ward
+planned as never dark, a hand-built forecast claiming `ok` at
+0 hours to dark (or a nan horizon) scheduled a swap due now
+for going dark, a duplicated or unsorted plan carried a
+made-up earliest-dark into the ward deadline, and a bool lead
+time pulled every swap an hour earlier.
+`forecast_beacon`/`plan_deployment` (and `BeaconForecast`/
+`DeploymentPlan` themselves) and `replacement_schedule` (and
+`SwapEntry`/`ReplacementSchedule`) now validate the whole
+input first and raise `ValueError` — one bad level rejects the
+whole plan, a rejected schedule builds no work order — while a
+never-reached milestone still reads `math.inf`, a dark beacon
+whose loss threshold was never crossed keeps an inf loss
+horizon, and a never-due swap still has no clock time.
 
 Use it as a library:
 
@@ -963,7 +979,18 @@ with 0 hours to dark; a beacon already past the 3 dB loss
 threshold is `degrading`. `levels` takes measured charges — a
 beacon cannot be forecast above its model's initial charge, and
 a level for an unknown beacon id is rejected rather than
-silently ignored. The CLI plans the default ward:
+silently ignored. Since v0.133.0 the whole ward is validated
+before any beacon is forecast — a non-empty mapping of string
+ids to `BatteryModel`s, measured levels for known beacons
+(an explicit `None` is not a measurement; leave the beacon
+out for a fresh cell), finite thresholds — so invalid input
+raises `ValueError` and no partial plan is produced, instead
+of nan hours from a nan threshold or an empty ward planning
+as never dark; `BeaconForecast` and `DeploymentPlan`
+themselves reject inconsistent hand-built values (a status
+that disagrees with its horizons, duplicate or unsorted
+forecasts, a made-up earliest-dark). The CLI plans the
+default ward:
 
 ```sh
 python3 -m beacon.cli --deployment-plan
@@ -1025,8 +1052,16 @@ schedule cannot push a swap later than the beacon's own
 forecast. A beacon that never drains never needs a swap
 (`swap_by_hours` is `math.inf`, reason `never`), and the
 schedule carries the ward deadline from the plan, so the swaps
-can be checked against the hard date triangulation fails. The
-CLI prints the same list, with clock times, reusing
+can be checked against the hard date triangulation fails.
+Since v0.133.0 the schedule validates its input whole — a real
+`DeploymentPlan` and a finite, non-negative lead time — and
+`SwapEntry`/`ReplacementSchedule` reject inconsistent
+hand-built values (a reason that is not the soonest milestone,
+a swap due after its milestone, duplicate or unsorted
+entries, a ward deadline the entries' own dark horizons do
+not imply), so a nan horizon can no longer schedule a swap
+due now for going dark. The CLI prints the same list, with
+clock times, reusing
 `--battery-levels` and `--drain-rate` from the planner:
 
 ```sh
@@ -3021,7 +3056,23 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   14.1 hours and 2 dB of noise in 13.3 hours — the beacon starts
   lying hours before it disappears — and with measured levels
   0.9, 0.6, 0.4, 0.2 the earliest dark is 3.0 hours and the ward
-  drops below three lit beacons at 7.0 hours.
+  drops below three lit beacons at 7.0 hours. The planner and
+  the replacement schedule built on it were audited in
+  v0.133.0: `forecast_beacon`/`plan_deployment`/
+  `BeaconForecast`/`DeploymentPlan` and
+  `replacement_schedule`/`SwapEntry`/`ReplacementSchedule`
+  validate the whole input — string ids, real battery models,
+  measured levels for known beacons, finite thresholds and
+  lead time, horizons that are hours-from-now or inf, a status
+  and swap reason that agree with those horizons, unique
+  soonest-first forecasts and entries, an earliest-dark and
+  ward deadline the horizons themselves imply — before any
+  forecast or swap is produced, so a rejected ward raises
+  `ValueError` instead of forecasting nan hours from a nan
+  threshold, planning an empty ward as never dark, or
+  scheduling a swap due now off a nan horizon. A
+  never-reached milestone still reads inf, and a never-due
+  swap still has no clock time.
 - Planner-aware ward-map overlay (the map shows when coverage
   thins, not just where it is thin) — done: `render_map_overlay`
   takes a `DeploymentPlan` and annotates each beacon with its

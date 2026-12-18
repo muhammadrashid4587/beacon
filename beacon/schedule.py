@@ -26,7 +26,12 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .deployment import DeploymentPlan, MIN_BEACONS_TO_TRIANGULATE
+from .deployment import (DeploymentPlan, MIN_BEACONS_TO_TRIANGULATE,
+                         _check_beacon_id, _check_hours,
+                         _status_for)
+from .rssi import _check_finite_number
+
+_STATUSES = ("ok", "degrading", "dark")
 
 # Reasons a beacon is due a swap, in the order they win a tie:
 # going dark beats reading weak, and reading weak beats reading
@@ -35,6 +40,19 @@ REASON_DARK = "dark"
 REASON_LOSS = "3 dB loss"
 REASON_NOISE = "2 dB noise"
 REASON_NEVER = "never"
+
+
+def _reason_for(hours_to_dark: float, hours_to_rssi_loss_db: float,
+                hours_to_extra_noise_db: float) -> str:
+    """The milestone that drives a swap, ties to the severer
+    failure: dark beats loss beats noise, and a beacon that
+    reaches none of them never needs a swap."""
+    soonest_hours, reason = min(
+        ((hours_to_dark, REASON_DARK),
+         (hours_to_rssi_loss_db, REASON_LOSS),
+         (hours_to_extra_noise_db, REASON_NOISE)),
+        key=lambda milestone: milestone[0])
+    return REASON_NEVER if math.isinf(soonest_hours) else reason
 
 
 @dataclass(frozen=True)
@@ -49,6 +67,17 @@ class SwapEntry:
     horizons ride along so a dashboard can show why the date is
     what it is, and ``status`` is the forecast's own status
     (``ok``, ``degrading`` or ``dark``).
+
+    Validated at construction (v0.133.0, the deployment/schedule
+    input audit): a hand-built entry could claim a nan swap-by
+    under a made-up reason, a ``never`` swap for a beacon going
+    dark tomorrow, or a swap due after the milestone that drives
+    it — and a dashboard or work order would print it as real.
+    The reason must be the soonest milestone (dark wins a tie,
+    then loss, then noise, as ``replacement_schedule`` picks
+    it), ``never`` exactly when every horizon is ``math.inf``,
+    the swap no later than that milestone (lead time only pulls
+    it earlier), and the status must agree with the horizons.
     """
 
     beacon_id: str
@@ -59,12 +88,81 @@ class SwapEntry:
     hours_to_extra_noise_db: float
     status: str
 
+    def __post_init__(self):
+        _check_beacon_id(self.beacon_id)
+        _check_hours(self.swap_by_hours, "swap_by_hours")
+        for label, value in (
+                ("hours_to_dark", self.hours_to_dark),
+                ("hours_to_rssi_loss_db",
+                 self.hours_to_rssi_loss_db),
+                ("hours_to_extra_noise_db",
+                 self.hours_to_extra_noise_db)):
+            _check_hours(value, label)
+        reasons = (REASON_DARK, REASON_LOSS, REASON_NOISE,
+                   REASON_NEVER)
+        if self.reason not in reasons:
+            raise ValueError(
+                f"swap reason must be one of {reasons}: "
+                f"got {self.reason!r}")
+        expected = _reason_for(self.hours_to_dark,
+                               self.hours_to_rssi_loss_db,
+                               self.hours_to_extra_noise_db)
+        if self.reason != expected:
+            raise ValueError(
+                f"reason {self.reason!r} disagrees with the "
+                "horizons "
+                f"(dark={self.hours_to_dark!r}, "
+                f"loss={self.hours_to_rssi_loss_db!r}, "
+                f"noise={self.hours_to_extra_noise_db!r}): "
+                f"expected {expected!r}")
+        soonest = min(self.hours_to_dark,
+                      self.hours_to_rssi_loss_db,
+                      self.hours_to_extra_noise_db)
+        if math.isinf(soonest):
+            if not math.isinf(self.swap_by_hours):
+                raise ValueError(
+                    "a beacon that never reaches a milestone "
+                    "never needs a swap: swap_by_hours must be "
+                    f"inf, got {self.swap_by_hours!r}")
+        elif self.swap_by_hours > soonest:
+            raise ValueError(
+                f"swap_by_hours ({self.swap_by_hours!r}) cannot "
+                "fall after the soonest milestone "
+                f"({soonest!r}); lead time only pulls a swap "
+                "earlier")
+        if self.status not in _STATUSES:
+            raise ValueError(
+                f"swap status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        expected_status = _status_for(
+            self.hours_to_dark, self.hours_to_rssi_loss_db)
+        if self.status != expected_status:
+            raise ValueError(
+                f"status {self.status!r} disagrees with the "
+                "horizons: expected "
+                f"{expected_status!r}")
+
     def due_at(self, now: datetime | None = None) -> datetime | None:
-        """The clock time the swap is due, or None when never."""
+        """The clock time the swap is due, or None when never.
+
+        ``now`` must be a ``datetime`` (v0.133.0): a string used
+        to crash with TypeError, and a swap absurdly far out
+        overflowed ``timedelta`` — both raise ``ValueError``.
+        A never-due swap returns None without reading ``now``.
+        """
         if math.isinf(self.swap_by_hours):
             return None
-        now = now or datetime.now()
-        return now + timedelta(hours=self.swap_by_hours)
+        if now is None:
+            now = datetime.now()
+        if not isinstance(now, datetime):
+            raise ValueError(
+                f"now must be a datetime: got {now!r}")
+        try:
+            return now + timedelta(hours=self.swap_by_hours)
+        except OverflowError:
+            raise ValueError(
+                "swap_by_hours is too far out for a clock time: "
+                f"got {self.swap_by_hours!r}") from None
 
     def to_dict(self) -> dict:
         """JSON-friendly form; a never-due swap is null."""
@@ -93,10 +191,49 @@ class ReplacementSchedule:
     beacons and can no longer triangulate at all — the hard
     deadline the swaps must beat, ``math.inf`` when that never
     happens.
+
+    Validated at construction (v0.133.0): the entries must be a
+    non-empty list/tuple of ``SwapEntry`` with unique ids,
+    soonest swap first as documented, and the ward deadline must
+    be the one the entries' own dark horizons imply — a
+    duplicated beacon, an unsorted work order or a made-up
+    deadline used to print as the ward's real schedule.
     """
 
     entries: tuple[SwapEntry, ...]
     ward_deadline_hours: float
+
+    def __post_init__(self):
+        if not isinstance(self.entries, (list, tuple)) \
+                or not self.entries:
+            raise ValueError(
+                "replacement schedule needs at least one entry: "
+                f"got {self.entries!r}")
+        seen = set()
+        for entry in self.entries:
+            if not isinstance(entry, SwapEntry):
+                raise ValueError(f"not a SwapEntry: {entry!r}")
+            if entry.beacon_id in seen:
+                raise ValueError(
+                    "replacement schedule has duplicate entries "
+                    f"for beacon {entry.beacon_id!r}")
+            seen.add(entry.beacon_id)
+        swap_hours = [e.swap_by_hours for e in self.entries]
+        if swap_hours != sorted(swap_hours):
+            raise ValueError(
+                "replacement schedule entries must be soonest "
+                f"swap first: got swap_by_hours {swap_hours}")
+        _check_hours(self.ward_deadline_hours,
+                     "ward_deadline_hours")
+        expected = _ward_deadline_hours(
+            [e.hours_to_dark for e in self.entries])
+        if self.ward_deadline_hours != expected:
+            raise ValueError(
+                "ward_deadline_hours "
+                f"({self.ward_deadline_hours!r}) disagrees with "
+                "the entries' hours_to_dark: expected "
+                f"{expected!r}")
+        object.__setattr__(self, "entries", tuple(self.entries))
 
     def to_dict(self) -> dict:
         """JSON-friendly form; a never-reached deadline is null."""
@@ -106,6 +243,18 @@ class ReplacementSchedule:
                 None if math.isinf(self.ward_deadline_hours)
                 else self.ward_deadline_hours),
         }
+
+
+def _ward_deadline_hours(dark_hours) -> float:
+    """When the ward drops below enough lit beacons to
+    triangulate, from the dark horizons alone — the same
+    arithmetic as ``DeploymentPlan.hours_until_fewer_than``,
+    so a schedule can check its deadline against its entries."""
+    ordered = sorted(dark_hours)
+    lit = sum(1 for hours in ordered if hours > 0.0)
+    if lit < MIN_BEACONS_TO_TRIANGULATE:
+        return 0.0
+    return ordered[len(ordered) - MIN_BEACONS_TO_TRIANGULATE]
 
 
 def replacement_schedule(
@@ -119,23 +268,33 @@ def replacement_schedule(
     beacon already past a milestone is due now. A negative lead
     time is rejected: a schedule cannot push a swap later than
     the beacon's own forecast.
+
+    The whole input is validated before any entry is built
+    (v0.133.0): ``plan`` must be a ``DeploymentPlan`` (its own
+    construction now validates the forecasts whole, so a nan
+    horizon can no longer schedule a swap due now for going
+    dark) and ``lead_time_hours`` a finite, non-negative number
+    — a bool used to pull every swap an hour earlier and a
+    string crashed with TypeError.
     """
-    if not math.isfinite(lead_time_hours) or lead_time_hours < 0:
+    if not isinstance(plan, DeploymentPlan):
+        raise ValueError(f"not a DeploymentPlan: {plan!r}")
+    _check_finite_number(lead_time_hours, "lead_time_hours")
+    if lead_time_hours < 0:
         raise ValueError(
-            "lead_time_hours must be finite and not negative: got "
+            "lead_time_hours must not be negative: got "
             f"{lead_time_hours}")
 
     entries = []
     for forecast in plan.forecasts:
-        milestones = (
-            (forecast.hours_to_dark, REASON_DARK),
-            (forecast.hours_to_rssi_loss_db, REASON_LOSS),
-            (forecast.hours_to_extra_noise_db, REASON_NOISE),
-        )
-        soonest_hours, reason = min(milestones, key=lambda m: m[0])
+        soonest_hours = min(forecast.hours_to_dark,
+                            forecast.hours_to_rssi_loss_db,
+                            forecast.hours_to_extra_noise_db)
+        reason = _reason_for(forecast.hours_to_dark,
+                             forecast.hours_to_rssi_loss_db,
+                             forecast.hours_to_extra_noise_db)
         if math.isinf(soonest_hours):
             swap_by = math.inf
-            reason = REASON_NEVER
         else:
             swap_by = max(0.0, soonest_hours - lead_time_hours)
         entries.append(SwapEntry(

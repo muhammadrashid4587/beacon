@@ -24,9 +24,13 @@ Pure standard library, no dependencies.
 """
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .battery import BatteryModel
+from .rssi import _check_finite_number
+
+_STATUSES = ("ok", "degrading", "dark")
 
 # RSSI loss at which a beacon starts pulling estimates noticeably.
 # The drift alarm trips at 5 dB; 3 dB is the point worth planning
@@ -43,6 +47,40 @@ DEFAULT_NOISE_THRESHOLD_DB = 2.0
 MIN_BEACONS_TO_TRIANGULATE = 3
 
 
+def _check_beacon_id(beacon_id) -> None:
+    if not isinstance(beacon_id, str) or not beacon_id:
+        raise ValueError(
+            f"beacon id must be a non-empty string: {beacon_id!r}")
+
+
+def _check_hours(value, label: str) -> None:
+    """One forecast horizon: hours from now, or inf for never.
+
+    A bool is not an hour count, a string is not coerced, nan
+    is not a horizon (it sorted and compared as neither sooner
+    nor later, so a nan-dark beacon produced a swap due now for
+    going dark), and a milestone in the past is 0, not negative.
+    """
+    if (not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or math.isnan(value) or value < 0):
+        raise ValueError(
+            f"{label} must be hours from now, 0 or more, or inf "
+            f"for never: got {value!r}")
+
+
+def _status_for(hours_to_dark: float,
+                hours_to_rssi_loss_db: float) -> str:
+    """The status the horizons imply, as ``forecast_beacon``
+    derives it: dark at the cutoff, degrading once the loss
+    threshold is crossed, ok before either."""
+    if hours_to_dark == 0.0:
+        return "dark"
+    if hours_to_rssi_loss_db == 0.0:
+        return "degrading"
+    return "ok"
+
+
 @dataclass(frozen=True)
 class BeaconForecast:
     """When one beacon goes dark, and when it starts lying first.
@@ -57,6 +95,18 @@ class BeaconForecast:
     produce. ``status`` is ``dark`` when the beacon is already below
     its cutoff, ``degrading`` when its RSSI loss is already past the
     threshold, and ``ok`` otherwise.
+
+    Validated at construction (v0.133.0, the deployment/schedule
+    input audit): a nan loss threshold used to ride in a forecast
+    at nan hours, a bool level read as a full cell, and a
+    hand-built forecast could claim ``ok`` at 0 hours to dark —
+    and the replacement schedule, the ward map and the live-track
+    flags then all planned from a forecast no battery model
+    could have produced. The status must agree with the
+    horizons: ``dark`` is exactly 0 hours to dark, ``degrading``
+    is exactly 0 hours to the loss threshold without being dark,
+    and a beacon that does not drain reaches each milestone now
+    or never.
     """
 
     beacon_id: str
@@ -68,6 +118,65 @@ class BeaconForecast:
     loss_threshold_db: float = DEFAULT_LOSS_THRESHOLD_DB
     noise_threshold_db: float = DEFAULT_NOISE_THRESHOLD_DB
     status: str = "ok"
+
+    def __post_init__(self):
+        _check_beacon_id(self.beacon_id)
+        _check_finite_number(self.level, "level")
+        if not 0.0 <= self.level <= 1.0:
+            raise ValueError(
+                f"level must be in [0, 1]: got {self.level}")
+        _check_finite_number(
+            self.drain_rate_per_hour, "drain_rate_per_hour")
+        if self.drain_rate_per_hour < 0:
+            raise ValueError(
+                "drain_rate_per_hour must not be negative: got "
+                f"{self.drain_rate_per_hour}")
+        for label, value in (
+                ("hours_to_dark", self.hours_to_dark),
+                ("hours_to_rssi_loss_db",
+                 self.hours_to_rssi_loss_db),
+                ("hours_to_extra_noise_db",
+                 self.hours_to_extra_noise_db)):
+            _check_hours(value, label)
+            if (self.drain_rate_per_hour == 0.0
+                    and value not in (0.0, math.inf)):
+                raise ValueError(
+                    f"{label} must be 0 or inf for a beacon that "
+                    f"does not drain: got {value!r}")
+        for label, value in (
+                ("loss_threshold_db", self.loss_threshold_db),
+                ("noise_threshold_db", self.noise_threshold_db)):
+            _check_finite_number(value, label)
+            if value < 0:
+                raise ValueError(
+                    f"{label} must not be negative: got {value}")
+        # A finite loss/noise milestone is reached no later than
+        # the dark: past the cutoff the beacon is quiet, so a
+        # threshold it has not crossed by then is never crossed
+        # (inf), not crossed after going dark.
+        for label, value in (
+                ("hours_to_rssi_loss_db",
+                 self.hours_to_rssi_loss_db),
+                ("hours_to_extra_noise_db",
+                 self.hours_to_extra_noise_db)):
+            if (math.isfinite(value)
+                    and value > self.hours_to_dark):
+                raise ValueError(
+                    f"{label} ({value}) cannot fall after "
+                    f"hours_to_dark ({self.hours_to_dark})")
+        if self.status not in _STATUSES:
+            raise ValueError(
+                f"forecast status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        expected = _status_for(self.hours_to_dark,
+                               self.hours_to_rssi_loss_db)
+        if self.status != expected:
+            raise ValueError(
+                f"status {self.status!r} disagrees with the "
+                f"horizons (hours_to_dark={self.hours_to_dark!r}, "
+                "hours_to_rssi_loss_db="
+                f"{self.hours_to_rssi_loss_db!r}): expected "
+                f"{expected!r}")
 
     def to_dict(self) -> dict:
         """JSON-friendly form; never-reached horizons are null."""
@@ -95,10 +204,50 @@ class DeploymentPlan:
     beacon that never goes dark sorts last), and
     ``earliest_dark_hours`` is the soonest any beacon goes dark —
     ``math.inf`` when none of them ever does.
+
+    Validated at construction (v0.133.0): the forecasts must be
+    a non-empty list/tuple of ``BeaconForecast`` with unique ids,
+    soonest-dark first as documented, and ``earliest_dark_hours``
+    must be the soonest forecast's own horizon — a duplicated
+    beacon, an unsorted plan or a made-up earliest used to flow
+    into the schedule's ward deadline and the map legend as if
+    a ward had produced them.
     """
 
     forecasts: tuple[BeaconForecast, ...]
     earliest_dark_hours: float
+
+    def __post_init__(self):
+        if not isinstance(self.forecasts, (list, tuple)) \
+                or not self.forecasts:
+            raise ValueError(
+                "deployment plan needs at least one forecast: "
+                f"got {self.forecasts!r}")
+        seen = set()
+        for forecast in self.forecasts:
+            if not isinstance(forecast, BeaconForecast):
+                raise ValueError(
+                    f"not a BeaconForecast: {forecast!r}")
+            if forecast.beacon_id in seen:
+                raise ValueError(
+                    "deployment plan has duplicate forecasts for "
+                    f"beacon {forecast.beacon_id!r}")
+            seen.add(forecast.beacon_id)
+        dark_hours = [f.hours_to_dark for f in self.forecasts]
+        if dark_hours != sorted(dark_hours):
+            raise ValueError(
+                "deployment plan forecasts must be soonest-dark "
+                f"first: got hours_to_dark {dark_hours}")
+        _check_hours(self.earliest_dark_hours,
+                     "earliest_dark_hours")
+        if self.earliest_dark_hours != dark_hours[0]:
+            raise ValueError(
+                "earliest_dark_hours "
+                f"({self.earliest_dark_hours!r}) must be the "
+                "soonest forecast's hours_to_dark "
+                f"({dark_hours[0]!r})")
+        object.__setattr__(
+            self, "forecasts", tuple(self.forecasts))
 
     def hours_until_fewer_than(self, n_beacons: int) -> float:
         """Hours until fewer than ``n_beacons`` are still lit.
@@ -109,9 +258,11 @@ class DeploymentPlan:
         ``math.inf`` when that never happens — not enough beacons
         drain — and 0.0 when the ward is already below the count.
         """
-        if n_beacons < 1:
+        if (not isinstance(n_beacons, int)
+                or isinstance(n_beacons, bool) or n_beacons < 1):
             raise ValueError(
-                f"n_beacons must be at least 1: got {n_beacons}")
+                "n_beacons must be an int of at least 1: got "
+                f"{n_beacons!r}")
         dark_hours = sorted(f.hours_to_dark for f in self.forecasts)
         already_dark = sum(1 for h in dark_hours if h == 0.0)
         lit = len(dark_hours) - already_dark
@@ -152,6 +303,24 @@ def _hours_until_level(model: BatteryModel, level_now: float,
     return (level_now - target_level) / model.drain_rate_per_hour
 
 
+def _check_level(level, model: BatteryModel, beacon_id) -> None:
+    """One measured charge against its model, or None for fresh.
+
+    Shared by ``forecast_beacon`` and ``plan_deployment``'s
+    whole-ward pass, so a plan validates every level against
+    its own model before forecasting any beacon.
+    """
+    if level is None:
+        return
+    _check_finite_number(level, f"level for beacon {beacon_id!r}")
+    if not 0.0 <= level <= 1.0:
+        raise ValueError(f"level must be in [0, 1]: got {level}")
+    if level > model.initial:
+        raise ValueError(
+            f"level {level} is above the model's initial "
+            f"{model.initial}")
+
+
 def forecast_beacon(
         beacon_id: str, model: BatteryModel, level: float | None = None,
         loss_threshold_db: float = DEFAULT_LOSS_THRESHOLD_DB,
@@ -163,23 +332,29 @@ def forecast_beacon(
     to the model's ``initial``, for a fresh beacon. A level above
     the model's initial is rejected — a beacon cannot hold more
     charge than it started with — and so are negative thresholds.
+
+    The whole input is validated before any horizon is computed
+    (v0.133.0): a nan loss threshold used to forecast nan hours
+    to it, an inf noise threshold forecast never, a bool level
+    read as a full cell and a bool threshold as 1 dB, a string
+    level crashed with TypeError, an empty or non-string id
+    forecast a beacon no ward has, and a non-``BatteryModel``
+    crashed with AttributeError. Invalid input now raises
+    ``ValueError`` and no forecast is produced.
     """
+    _check_beacon_id(beacon_id)
+    if not isinstance(model, BatteryModel):
+        raise ValueError(f"not a BatteryModel: {model!r}")
+    _check_level(level, model, beacon_id)
     if level is None:
         level = model.initial
-    if not 0.0 <= level <= 1.0:
-        raise ValueError(f"level must be in [0, 1]: got {level}")
-    if level > model.initial:
-        raise ValueError(
-            f"level {level} is above the model's initial "
-            f"{model.initial}")
-    if loss_threshold_db < 0:
-        raise ValueError(
-            "loss_threshold_db must not be negative: got "
-            f"{loss_threshold_db}")
-    if noise_threshold_db < 0:
-        raise ValueError(
-            "noise_threshold_db must not be negative: got "
-            f"{noise_threshold_db}")
+    for label, threshold in (
+            ("loss_threshold_db", loss_threshold_db),
+            ("noise_threshold_db", noise_threshold_db)):
+        _check_finite_number(threshold, label)
+        if threshold < 0:
+            raise ValueError(
+                f"{label} must not be negative: got {threshold}")
 
     hours_to_dark = _hours_until_level(model, level, model.cutoff)
 
@@ -189,8 +364,12 @@ def forecast_beacon(
     # its cutoff first: if even the loss at the cutoff is below
     # the threshold, the beacon never reads that weak — it just
     # goes quiet.
-    if model.max_rssi_loss_db == 0.0 or loss_threshold_db == 0.0:
-        hours_to_loss = 0.0 if loss_threshold_db == 0.0 else math.inf
+    if model.rssi_loss_db(level) >= loss_threshold_db:
+        # Already past it: 0 exactly, not the float residue of
+        # solving for the level that crosses it.
+        hours_to_loss = 0.0
+    elif model.max_rssi_loss_db == 0.0:
+        hours_to_loss = math.inf
     elif model.rssi_loss_db(model.cutoff) < loss_threshold_db:
         hours_to_loss = math.inf
     else:
@@ -201,8 +380,10 @@ def forecast_beacon(
     # Extra noise grows linearly with the charge used, so the level
     # at which it reaches the threshold is 1 - threshold / max.
     # The same cutoff rule applies: dark first means never.
-    if model.max_extra_noise_db == 0.0 or noise_threshold_db == 0.0:
-        hours_to_noise = 0.0 if noise_threshold_db == 0.0 else math.inf
+    if model.extra_noise_db(level) >= noise_threshold_db:
+        hours_to_noise = 0.0
+    elif model.max_extra_noise_db == 0.0:
+        hours_to_noise = math.inf
     elif model.extra_noise_db(model.cutoff) < noise_threshold_db:
         hours_to_noise = math.inf
     else:
@@ -242,12 +423,53 @@ def plan_deployment(
     optionally overrides each beacon's current charge (a measured
     level, rather than the model's fresh-cell initial). Unknown
     ids in ``levels`` are rejected rather than silently ignored.
+
+    The whole ward is validated before any beacon is forecast
+    (v0.133.0): ``models`` must be a non-empty mapping of
+    non-empty string ids to ``BatteryModel`` (an empty ward used
+    to plan as never dark, a list or None crashed, an int id
+    forecast a beacon no ward has), ``levels`` a mapping of
+    known ids to measured charges — an explicit None is not a
+    measurement; leave the beacon out for a fresh cell — and
+    the thresholds finite and not negative. One bad level
+    rejects the whole plan; no partial plan is produced.
     """
-    levels = levels or {}
-    unknown = sorted(set(levels) - set(models))
+    if not isinstance(models, Mapping) or not models:
+        raise ValueError(
+            "deployment plan needs a non-empty mapping of beacon "
+            f"id to BatteryModel: got {models!r}")
+    for beacon_id, model in models.items():
+        _check_beacon_id(beacon_id)
+        if not isinstance(model, BatteryModel):
+            raise ValueError(
+                f"model for beacon {beacon_id!r} is not a "
+                f"BatteryModel: {model!r}")
+    if levels is None:
+        levels = {}
+    if not isinstance(levels, Mapping):
+        raise ValueError(
+            "levels must be a mapping of beacon id to measured "
+            f"charge: got {levels!r}")
+    unknown = [beacon_id for beacon_id in levels
+               if beacon_id not in models]
     if unknown:
         raise ValueError(
-            f"levels given for unknown beacons: {', '.join(unknown)}")
+            "levels given for unknown beacons: "
+            + ", ".join(repr(beacon_id) for beacon_id in unknown))
+    for beacon_id, level in levels.items():
+        if level is None:
+            raise ValueError(
+                f"level for beacon {beacon_id!r} must be a "
+                "measured charge; leave the beacon out of "
+                "levels for a fresh cell")
+        _check_level(level, models[beacon_id], beacon_id)
+    for label, threshold in (
+            ("loss_threshold_db", loss_threshold_db),
+            ("noise_threshold_db", noise_threshold_db)):
+        _check_finite_number(threshold, label)
+        if threshold < 0:
+            raise ValueError(
+                f"{label} must not be negative: got {threshold}")
     forecasts = tuple(sorted(
         (forecast_beacon(beacon_id, model,
                          level=levels.get(beacon_id),
