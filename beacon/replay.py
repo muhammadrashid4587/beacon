@@ -77,10 +77,13 @@ Pure standard library, no dependencies.
 """
 
 import math
+import os
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
 from .beacon import Beacon
+from .deployment import _check_hours
+from .fingerprint import grid_points
 from .map_overlay import (
     BEACON_COLOUR,
     CONFIDENCE_BANDS,
@@ -93,6 +96,7 @@ from .map_overlay import (
     SVG_HEIGHT,
     SVG_WIDTH,
     TRACK_COLOUR,
+    _check_rows,
     _drift_label,
     _drift_state_at_row,
     _group_rows_by_device,
@@ -104,6 +108,113 @@ from .map_overlay import (
     heatmap_summary,
     load_track_for_overlay,
 )
+from .placement import (_check_beacons, _check_count,
+                        _check_positive, _check_room, _check_sigma)
+
+# --- Replay input audit (v0.136.0) -------------------------------
+# Following the coverage-heatmap / map-overlay audit (v0.135.0):
+# the replay was the one rendering surface still taking its
+# input on trust. It rendered a nan ward width, nan positions,
+# decreasing timestamps (key times running backwards), a
+# duplicated beacon, ``drift="yes"`` / ``loop="yes"``, a bool
+# ``seconds_per_step`` (1 s per step), a bad sigma with the
+# heatmap off, and forecast flags with nan hours, a duplicated
+# beacon or a non-string alert — and an int ``title`` crashed
+# with AttributeError inside escape(). The whole input is now
+# validated before any frame is built, reusing the overlay's
+# row check so the two surfaces cannot disagree about a track,
+# plus the forecast flags/alerts only the replay reads; a
+# rejected ``write_track_replay`` leaves any existing output
+# file untouched.
+
+_MILESTONES = ("dark", "3 dB loss", "2 dB noise", "never")
+_FORECAST_STATUSES = ("ok", "degrading", "dark")
+_FORECAST_OUTCOMES = ("confirmed", "contradicted",
+                      "not observed", "pending")
+
+
+def _check_forecasts(row: dict, where: str, beacon_ids: set) -> None:
+    """One row's forecast flags/alerts, when carried.
+
+    Absent keys are a track recorded without a plan and stay
+    legal. A present list must be flag dicts with unique beacon
+    ids naming beacons on the map, a known milestone, hours
+    from now (inf only for ``never``) and a known status — a
+    duplicated flag overwrote its twin in the per-frame state,
+    and nan hours labelled the badge ``in nanh`` and judged
+    every later alarm contradicted. Alerts must be non-empty
+    strings, one per beacon, each naming a flag on the row: an
+    alert for a beacon with no flag was silently ignored, so a
+    due forecast could vanish from the replay.
+    """
+    flags = row.get("forecasts")
+    flag_ids = set()
+    if flags is not None:
+        if not isinstance(flags, (list, tuple)):
+            raise ValueError(
+                f"{where} forecasts must be a list: got {flags!r}")
+        for flag in flags:
+            if not isinstance(flag, dict):
+                raise ValueError(
+                    f"{where} forecast flag is not a dict: {flag!r}")
+            beacon_id = flag.get("beacon")
+            if not isinstance(beacon_id, str) or not beacon_id:
+                raise ValueError(
+                    f"{where} forecast beacon must be a non-empty "
+                    f"string: got {beacon_id!r}")
+            if beacon_id in flag_ids:
+                raise ValueError(
+                    f"{where} has duplicate forecast flags for "
+                    f"beacon {beacon_id!r}")
+            flag_ids.add(beacon_id)
+            if beacon_id not in beacon_ids:
+                raise ValueError(
+                    f"{where} forecast flag names beacon "
+                    f"{beacon_id!r}, which is not on the map")
+            if flag.get("milestone") not in _MILESTONES:
+                raise ValueError(
+                    f"{where} forecast milestone must be one of "
+                    f"{_MILESTONES}: got {flag.get('milestone')!r}")
+            if "hours" not in flag:
+                raise ValueError(
+                    f"{where} forecast flag for {beacon_id!r} "
+                    f"has no hours")
+            _check_hours(flag["hours"],
+                         f"{where} forecast hours")
+            if (flag["milestone"] == "never") != math.isinf(
+                    flag["hours"]):
+                raise ValueError(
+                    f"{where} forecast for {beacon_id!r}: "
+                    f"milestone {flag['milestone']!r} disagrees "
+                    f"with hours {flag['hours']!r} (never is inf "
+                    f"hours, a real milestone is finite)")
+            if flag.get("status") not in _FORECAST_STATUSES:
+                raise ValueError(
+                    f"{where} forecast status must be one of "
+                    f"{_FORECAST_STATUSES}: "
+                    f"got {flag.get('status')!r}")
+    alerts = row.get("forecast_alerts")
+    if alerts is not None:
+        if not isinstance(alerts, (list, tuple)):
+            raise ValueError(
+                f"{where} forecast_alerts must be a list: "
+                f"got {alerts!r}")
+        seen = set()
+        for alert in alerts:
+            if not isinstance(alert, str) or not alert:
+                raise ValueError(
+                    f"{where} forecast alert must be a non-empty "
+                    f"string: got {alert!r}")
+            beacon_id, sep, _rest = alert.partition(": ")
+            if not sep or beacon_id not in flag_ids:
+                raise ValueError(
+                    f"{where} forecast alert {alert!r} names no "
+                    f"forecast flag on the row")
+            if beacon_id in seen:
+                raise ValueError(
+                    f"{where} has duplicate forecast alerts for "
+                    f"beacon {beacon_id!r}")
+            seen.add(beacon_id)
 
 DOT_COLOUR = "#d81b60"
 
@@ -158,6 +269,61 @@ class ForecastCheck:
     first_alarm_frame: int | None
     first_active_frame: int
 
+    def __post_init__(self):
+        # Validated at construction (v0.136.0), like the
+        # heatmap summaries: a hand-built check must agree with
+        # itself — no nan hours, no alarm frame for a forecast
+        # that was never observed, no confirmed forecast whose
+        # milestone is never.
+        if not isinstance(self.beacon, str) or not self.beacon:
+            raise ValueError(
+                f"beacon must be a non-empty string: "
+                f"got {self.beacon!r}")
+        if self.milestone not in _MILESTONES:
+            raise ValueError(
+                f"milestone must be one of {_MILESTONES}: "
+                f"got {self.milestone!r}")
+        _check_hours(self.hours, "hours")
+        if (self.milestone == "never") != math.isinf(self.hours):
+            raise ValueError(
+                f"milestone {self.milestone!r} disagrees with "
+                f"hours {self.hours!r} (never is inf hours, a "
+                f"real milestone is finite)")
+        if self.status not in _FORECAST_STATUSES:
+            raise ValueError(
+                f"status must be one of {_FORECAST_STATUSES}: "
+                f"got {self.status!r}")
+        if self.outcome not in _FORECAST_OUTCOMES:
+            raise ValueError(
+                f"outcome must be one of {_FORECAST_OUTCOMES}: "
+                f"got {self.outcome!r}")
+        _check_count(self.first_active_frame,
+                     "first_active_frame", 0)
+        if self.first_alarm_frame is not None:
+            _check_count(self.first_alarm_frame,
+                         "first_alarm_frame", 0)
+            if self.first_alarm_frame <= self.first_active_frame:
+                raise ValueError(
+                    f"first_alarm_frame "
+                    f"({self.first_alarm_frame}) must be after "
+                    f"first_active_frame "
+                    f"({self.first_active_frame}): the check "
+                    f"judges the drift that followed")
+        if self.outcome in ("pending", "not observed"):
+            if self.first_alarm_frame is not None:
+                raise ValueError(
+                    f"outcome {self.outcome!r} means no later "
+                    f"alarm was seen, so first_alarm_frame must "
+                    f"be None: got {self.first_alarm_frame!r}")
+        elif self.first_alarm_frame is None:
+            raise ValueError(
+                f"outcome {self.outcome!r} rests on a later "
+                f"alarm, so first_alarm_frame cannot be None")
+        if self.outcome == "confirmed" and math.isinf(self.hours):
+            raise ValueError(
+                "a never milestone cannot be confirmed: no "
+                "alarm arrives at or after inf hours")
+
 
 def drift_verdict_colour(verdict: str | None) -> str:
     """The timeline-strip colour for one drift verdict.
@@ -169,6 +335,9 @@ def drift_verdict_colour(verdict: str | None) -> str:
     """
     if verdict is None:
         return DRIFT_ALARM_COLOUR
+    if not isinstance(verdict, str):
+        raise ValueError(
+            f"verdict must be a string or None: got {verdict!r}")
     return DRIFT_VERDICT_COLOURS.get(verdict, DRIFT_ALARM_COLOUR)
 
 
@@ -596,15 +765,54 @@ def render_track_replay(rows: list[dict], beacons: list[Beacon],
 
     Raises ValueError on an empty track, with no beacons, a
     non-positive ``seconds_per_step``, or when the chosen floor
-    has no located points.
+    has no located points. The whole input is validated first
+    (v0.136.0): unique real beacons, positive finite ward
+    dimensions, spacing, sigma and ``seconds_per_step``
+    (checked even with the heatmap off, so a bad knob is never
+    silently ignored), bool ``loop`` / ``heatmap`` / ``drift``
+    / ``forecast``, an int ``floor``, a string ``title``, and
+    every row — the raw track's and the smoothed rows', on
+    every floor, not just the plotted one — on the fields the
+    replay reads, forecast flags and alerts included, so a nan
+    ward, a nan position or ``drift="yes"`` renders no SVG
+    instead of a plausible-looking lie.
     """
-    if not rows:
-        raise ValueError("cannot render a track replay for an empty track")
-    if not beacons:
-        raise ValueError("cannot render a track replay with no beacons")
-    if not math.isfinite(seconds_per_step) or seconds_per_step <= 0:
+    beacons = _check_beacons(
+        beacons, 1, "cannot render a track replay with no beacons")
+    _check_room(width_m, height_m)
+    _check_positive(heatmap_spacing, "heatmap_spacing")
+    _check_sigma(sigma_rssi_db)
+    _check_positive(seconds_per_step, "seconds_per_step")
+    for label, flag in (("loop", loop), ("heatmap", heatmap),
+                        ("drift", drift), ("forecast", forecast)):
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{label} must be a bool: got {flag!r}")
+    if floor is not None and (
+            not isinstance(floor, int)
+            or isinstance(floor, bool)):
+        raise ValueError(f"floor must be an int: got {floor!r}")
+    if title is not None and (
+            not isinstance(title, str) or not title.strip()):
         raise ValueError(
-            "seconds_per_step must be positive and finite")
+            f"title must be a non-empty string: got {title!r}")
+    if heatmap:
+        # The heatmap grid must fit the ward and triangulate,
+        # checked now rather than discovered mid-render.
+        _check_beacons(
+            beacons, 3,
+            "a heatmap replay needs at least 3 beacons")
+        grid_points(width_m, height_m, heatmap_spacing)
+    beacon_ids = {b.id for b in beacons}
+    rows = _check_rows(rows, "track", beacon_ids)
+    for index, row in enumerate(rows):
+        _check_forecasts(row, f"track row {index}", beacon_ids)
+    if smoothed_rows is not None:
+        smoothed_rows = _check_rows(
+            smoothed_rows, "smoothed track", beacon_ids)
+        for index, row in enumerate(smoothed_rows):
+            _check_forecasts(row, f"smoothed track row {index}",
+                             beacon_ids)
     if floor is None:
         floor = _most_common_floor(rows)
     floor_rows = [row for row in rows if row["floor"] == floor]
@@ -1331,7 +1539,15 @@ def write_track_replay(track_path: str, beacons: list[Beacon],
     it against the drift that followed. With ``smoothed_rows`` —
     the rows of the smoothed export of the same track — each
     device's smoothed track replays as a dashed series alongside
-    its raw one."""
+    its raw one. The output path is checked and the SVG fully
+    rendered before the file is opened (v0.136.0), so a
+    rejected input leaves any existing output file untouched —
+    the write is atomic with respect to validation."""
+    if (not isinstance(output_path, (str, os.PathLike))
+            or not os.fspath(output_path)):
+        raise ValueError(
+            f"output path must be a non-empty path: "
+            f"got {output_path!r}")
     svg = render_track_replay(load_track_for_overlay(track_path),
                               beacons, width_m=width_m,
                               height_m=height_m, floor=floor,

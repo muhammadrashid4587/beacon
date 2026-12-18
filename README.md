@@ -513,6 +513,17 @@ the whole track, a rejected write leaves any existing output
 file untouched — while coincident beacons still give
 degenerate (`None`) cells and a no-ellipse row still plots
 grey.
+The live-track replay got the same audit in v0.136.0: it was
+the one rendering surface still taking its input on trust,
+rendering a nan ward width, nan positions, decreasing
+timestamps, a duplicated beacon, `drift="yes"` and forecast
+flags with nan hours, while an int `title` crashed inside
+`escape()`. `render_track_replay`/`write_track_replay` (and
+`ForecastCheck` itself) now validate the whole input first —
+reusing the overlay's row check, plus the forecast flags and
+alerts only the replay reads — and raise `ValueError`, so a
+rejected replay renders no SVG and a rejected write leaves
+any existing output file untouched.
 
 Use it as a library:
 
@@ -2386,6 +2397,18 @@ ellipses and 40 timestamp labels, and the same SVG from the CSV
 export — JSON and CSV are the same track.
 `examples/live-track-replay.svg` is that replay, ready to open
 in a browser.
+Since v0.136.0 the replay validates its whole input before
+any frame is built: unique real beacons, positive finite ward
+dimensions, spacing, sigma and `seconds_per_step` (checked
+even with the heatmap off), bool `loop`/`heatmap`/`drift`/
+`forecast`, an int `floor`, a string `title`, and every row —
+the raw track's and the smoothed rows', on every floor — on
+the fields the replay reads, forecast flags and alerts
+included (unique beacons on the map, a known milestone and
+status, hours from now with inf only for `never`, one alert
+per beacon naming a flag on the row). A rejected
+`write_track_replay` leaves any existing output file
+untouched, and the demo replay above is byte-identical.
 
 ## Multi-device tracking
 
@@ -2926,7 +2949,14 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   (v0.22.0); on the default demo export (40 rows, t = 0–39 s)
   the replay is 40 frames in 39 s with 40 ellipses and 40
   timestamp labels, and the JSON and CSV exports replay the
-  identical SVG.
+  identical SVG. The replay was audited in v0.136.0:
+  `render_track_replay`/`write_track_replay` (and
+  `ForecastCheck`) validate the whole input — unique real
+  beacons, positive finite dimensions/spacing/sigma/step,
+  bool flags, int floor, every row on every floor, forecast
+  flags/alerts — before any frame is built, so a nan ward or
+  `drift="yes"` renders nothing and a rejected write leaves
+  the existing output file untouched.
 - Multi-device tracking (track several devices at once on one
   beacon layout) — done: `MultiDeviceTracker` keeps one
   `LiveTracker` (and its own `PositioningEngine`) per device
