@@ -44,7 +44,7 @@ Honest edge cases, handled rather than papered over:
 from dataclasses import dataclass
 
 from .beacon import Beacon
-from .rssi import rssi_to_distance
+from .rssi import _check_rssi, rssi_to_distance
 
 # The winning floor must clear this confidence before the engine
 # switches to it; below it, a disagreeing vote is treated as noise
@@ -91,17 +91,23 @@ def estimate_floor(observations: dict[str, float],
     — count less. Returns the winning floor, its share of the total
     weight as confidence, and every floor's score.
 
-    Raises ValueError on an unknown beacon id or an empty
-    observation set.
+    Raises ValueError on an unknown beacon id, an empty
+    observation set, or a reading that is not a finite number
+    (v0.130.0: a nan RSSI used to vote with a nan weight and
+    return a nan confidence, an inf RSSI voted at the maximum
+    weight as if the beacon were at arm's length, and a bool
+    voted as 1 dBm; a string or a non-mapping crashed with
+    TypeError/AttributeError instead of raising ValueError).
+    The whole set is validated before any vote is counted.
     """
     beacon_map = _beacon_map(beacons)
+    _check_rssi(observations, beacon_map, label="observations",
+                reject_unknown=True)
     if not observations:
         raise ValueError("floor estimation needs at least one observation")
     scores: dict[int, float] = {}
     for beacon_id, rssi in observations.items():
-        beacon = beacon_map.get(beacon_id)
-        if beacon is None:
-            raise ValueError(f"unknown beacon id: {beacon_id!r}")
+        beacon = beacon_map[beacon_id]
         distance = rssi_to_distance(rssi, beacon.rssi_at_1m,
                                     beacon.path_loss_exponent)
         weight = 1.0 / max(distance, 1.0)

@@ -476,45 +476,10 @@ from dataclasses import dataclass
 from .beacon import Beacon
 from .filter import MEASURED_MEASUREMENT_NOISE_M, KalmanFilter
 from .health import DEFAULT_DRIFT_THRESHOLD_DB
-from .rssi import distance_to_rssi, rssi_to_distance
+from .rssi import (_check_finite_number, _check_rssi,
+                   distance_to_rssi, rssi_to_distance)
 from .trilateration import trilaterate
 from .uncertainty import ellipse_rms_sigma, estimate_uncertainty
-
-
-def _check_finite_number(value, label: str) -> None:
-    """One library ``feed`` number, checked before any state moves.
-
-    A bool is not a reading (``True`` used to feed as 1.0 dBm /
-    t=1), a string is not coerced, and a non-finite value is
-    rejected here rather than downstream: ``nan`` compares False
-    to everything, so it used to pass the backwards-timestamp
-    check, sit in the merged readings, and poison every later
-    estimate instead of failing the reading that carried it
-    (v0.129.0)."""
-    if (not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not math.isfinite(value)):
-        raise ValueError(
-            f"{label} must be a finite number: got {value!r}")
-
-
-def _check_rssi(rssi, known) -> None:
-    """Validate an RSSI mapping against the known beacon ids.
-
-    Unknown ids are ignored rather than failing the stream —
-    including their values, the documented convention — but a
-    known beacon's reading must be a finite number, and the
-    mapping itself must be a mapping: ``feed(None, t)`` used to
-    crash with AttributeError after the timestamp had already
-    advanced the track."""
-    if not isinstance(rssi, Mapping):
-        raise ValueError(
-            f"rssi must be a mapping of beacon id to RSSI: "
-            f"got {rssi!r}")
-    for beacon_id, value in rssi.items():
-        if beacon_id in known:
-            _check_finite_number(
-                value, f"rssi for beacon {beacon_id!r}")
 
 
 def _check_battery(battery, known) -> None:

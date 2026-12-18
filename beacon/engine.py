@@ -20,11 +20,13 @@ returns ``(x, y)`` as before; ``estimate_with_floor`` returns a
 ``Position`` carrying the floor and its confidence.
 """
 
+import math
+
 from .beacon import Beacon
 from .filter import KalmanFilter, MovingAverageFilter
 from .floors import (DEFAULT_FLOOR_SWITCH_CONFIDENCE, FloorEstimate,
                      Position, estimate_floor as _vote_floor)
-from .rssi import rssi_to_distance
+from .rssi import _check_rssi, rssi_to_distance
 from .trilateration import trilaterate
 from .uncertainty import PositionUncertainty, estimate_uncertainty
 
@@ -88,13 +90,33 @@ class PositioningEngine:
                 observations[beacon.id], beacon.rssi_at_1m, exponent))
         return positions, distances
 
+    def _validate(self, observations) -> None:
+        """Validate one observation set whole (v0.130.0).
+
+        The one-shot ``estimate`` family took its readings on
+        trust until this audit, the way ``feed()`` did before
+        v0.129.0: an inf RSSI inverted to a 0 m distance and
+        silently dragged the estimate to that beacon, a bool
+        estimated as 1 dBm, a nan reached trilateration (or, in
+        the floor vote, returned a nan confidence), and a string
+        or a non-mapping crashed with TypeError/AttributeError.
+        Unknown ids still raise — that was always this family's
+        convention, unlike the stream's ignore — and every value
+        must now be a finite number before any of the set is
+        used, so a rejected set moves no floor and no filter.
+        """
+        _check_rssi(observations, self.beacons,
+                    label="observations", reject_unknown=True)
+
     def estimate_raw(self, observations: dict[str, float]) -> tuple[float, float]:
-        """Unfiltered position estimate from one set of observations."""
-        beacons = [self.beacons[beacon_id] for beacon_id in observations
-                   if beacon_id in self.beacons]
-        for beacon_id in observations:
-            if beacon_id not in self.beacons:
-                raise ValueError(f"unknown beacon id: {beacon_id!r}")
+        """Unfiltered position estimate from one set of observations.
+
+        Raises ValueError on an unknown beacon id, a reading
+        that is not a finite number, or fewer than three
+        beacons heard (see ``_validate``)."""
+        self._validate(observations)
+        beacons = [self.beacons[beacon_id]
+                   for beacon_id in observations]
         positions, distances = self._distances(observations, beacons)
         return trilaterate(positions, distances)
 
@@ -108,13 +130,22 @@ class PositioningEngine:
         set, all heard beacons — so the ellipse describes the
         geometry and RSSI noise of this step, not the filtered
         track. ``sigma_rssi_db`` is the assumed RSSI noise in dB
-        (default 2.0, matching the simulator's default noise).
+        (default 2.0, matching the simulator's default noise);
+        it must be a positive finite number — a bool used to
+        pass as sigma 1.0 and a string crashed with TypeError
+        (v0.130.0). Observations are validated whole, as in
+        ``estimate_raw``.
         """
-        beacons = [self.beacons[beacon_id] for beacon_id in observations
-                   if beacon_id in self.beacons]
-        for beacon_id in observations:
-            if beacon_id not in self.beacons:
-                raise ValueError(f"unknown beacon id: {beacon_id!r}")
+        self._validate(observations)
+        if (not isinstance(sigma_rssi_db, (int, float))
+                or isinstance(sigma_rssi_db, bool)
+                or not math.isfinite(sigma_rssi_db)
+                or sigma_rssi_db <= 0):
+            raise ValueError(
+                "sigma_rssi_db must be positive and finite: "
+                f"got {sigma_rssi_db!r}")
+        beacons = [self.beacons[beacon_id]
+                   for beacon_id in observations]
         positions, distances = self._distances(observations, beacons)
         exponents = [
             (self.path_loss_exponent
@@ -131,19 +162,32 @@ class PositioningEngine:
         in ``estimate_with_floor`` decides whether to switch."""
         return _vote_floor(observations, self.beacons)
 
-    def _decide_floor(self, vote: FloorEstimate) -> int:
-        """Apply hysteresis to a floor vote: adopt the winner on the
-        first observation, switch to a different winner only when
-        its confidence clears the threshold, and otherwise keep the
-        current floor. Returns the floor to localise on."""
+    def _floor_for(self, vote: FloorEstimate) -> int:
+        """The floor hysteresis would localise on, without moving
+        any state: adopt the winner on the first observation,
+        switch to a different winner only when its confidence
+        clears the threshold, and otherwise keep the current
+        floor. Pure, so ``estimate_with_floor`` can prove the
+        whole estimate before committing to the switch."""
         if self._current_floor is None:
-            self._current_floor = vote.floor
-        elif (vote.floor != self._current_floor
-              and vote.confidence >= self.floor_switch_confidence):
-            self._current_floor = vote.floor
-            # New plane, new filter state: the old floor's velocity
-            # would drag the new floor's estimates backwards.
-            self._filter.reset()
+            return vote.floor
+        if (vote.floor != self._current_floor
+                and vote.confidence
+                >= self.floor_switch_confidence):
+            return vote.floor
+        return self._current_floor
+
+    def _decide_floor(self, vote: FloorEstimate) -> int:
+        """Apply hysteresis to a floor vote (see ``_floor_for``):
+        commit the floor it picks, resetting the filter on a
+        switch — new plane, new filter state, since the old
+        floor's velocity would drag the new floor's estimates
+        backwards. Returns the floor to localise on."""
+        floor = self._floor_for(vote)
+        if floor != self._current_floor:
+            if self._current_floor is not None:
+                self._filter.reset()
+            self._current_floor = floor
         return self._current_floor
 
     def estimate_with_floor(self, observations: dict[str, float]) -> Position:
@@ -155,23 +199,44 @@ class PositioningEngine:
         on the floor (their (x, y) geometry is still valid; the
         cross-floor distances are inflated by the slab, so the
         estimate degrades gracefully instead of raising).
+
+        The set is validated whole and the raw position proved
+        before any state moves (v0.130.0): before the audit a
+        two-beacon set on another floor switched the current
+        floor and reset the filter, then raised in
+        trilateration, so the rejected estimate still moved the
+        track. A rejected set now changes nothing — no floor
+        switch, no filter update — and can be corrected and
+        estimated again.
         """
+        self._validate(observations)
         vote = self.estimate_floor(observations)
-        floor = self._decide_floor(vote)
-        on_floor = [b for b in self.beacons.values()
-                    if b.floor == floor and b.id in observations]
-        if len(on_floor) >= 3:
-            positions, distances = self._distances(observations, on_floor)
-        else:
-            # Too few beacons heard on this floor to trilaterate:
-            # use every heard beacon rather than failing.
-            positions, distances = self._distances(
-                observations, [self.beacons[i] for i in observations])
-        x, y = self._filter.update(trilaterate(positions, distances))
+        floor = self._floor_for(vote)
+        raw = self._raw_on_floor(observations, floor)
+        self._decide_floor(vote)
+        x, y = self._filter.update(raw)
         confidence = (vote.scores.get(floor, 0.0)
                       / sum(vote.scores.values()))
         return Position(x=x, y=y, floor=floor,
                         floor_confidence=confidence)
+
+    def _raw_on_floor(self, observations, floor: int
+                      ) -> tuple[float, float]:
+        """Raw trilateration localising on ``floor``: that floor's
+        heard beacons when at least three were heard, else every
+        heard beacon (see ``estimate_with_floor``). Pure — the
+        proof a caller runs before committing floor/filter
+        state to the estimate."""
+        on_floor = [b for b in self.beacons.values()
+                    if b.floor == floor and b.id in observations]
+        if len(on_floor) >= 3:
+            positions, distances = self._distances(
+                observations, on_floor)
+        else:
+            positions, distances = self._distances(
+                observations,
+                [self.beacons[i] for i in observations])
+        return trilaterate(positions, distances)
 
     def estimate(self, observations: dict[str, float]) -> tuple[float, float]:
         """Smoothed position estimate from one set of observations.
@@ -191,26 +256,55 @@ class PositioningEngine:
         revises every past position with the observations that came
         after it, so the returned path is steadier and closer to the
         true path than the step-by-step estimates. Returns one
-        (x, y) per observation, in order; [] for an empty walk. The
-        engine is reset first, so a previous walk does not leak into
-        this one. Requires the Kalman filter: the moving-average
-        opt-out keeps no forward-pass history to smooth over. A walk
-        that changes floor is rejected — split it per floor instead,
-        since a floor change resets the filter and would leave only
-        the final segment's history to smooth.
+        (x, y) per observation, in order; [] for an empty walk. An
+        accepted walk resets the engine first, so a previous walk
+        does not leak into this one. Requires the Kalman filter:
+        the moving-average opt-out keeps no forward-pass history
+        to smooth over. A walk that changes floor is rejected —
+        split it per floor instead, since a floor change resets
+        the filter and would leave only the final segment's
+        history to smooth.
+
+        The whole walk is validated and proved before the reset
+        (v0.130.0): before the audit the engine reset first and
+        fed steps one by one, so a bad step halfway — a nan RSSI,
+        a floor change — raised with the previous track already
+        destroyed and the filter half-fed. A rejected walk now
+        changes nothing; ``observations`` must be a list (or
+        tuple) of observation mappings, not a bare mapping,
+        string or None.
         """
         if self.filter != "kalman":
             raise ValueError(
                 "smooth_walk needs the Kalman filter "
                 f"(engine uses {self.filter!r})")
-        self.reset()
+        if not isinstance(observations, (list, tuple)):
+            raise ValueError(
+                "smooth_walk needs a list of observation "
+                f"mappings: got {observations!r}")
+        # Prove the walk on a simulated floor state: every set
+        # valid, every raw position computable, one floor
+        # throughout — all before the real reset.
         floors: set[int] = set()
+        simulated: int | None = None
         for obs in observations:
-            floors.add(self.estimate_with_floor(obs).floor)
+            self._validate(obs)
+            vote = self.estimate_floor(obs)
+            if simulated is None:
+                simulated = vote.floor
+            elif (vote.floor != simulated
+                  and vote.confidence
+                  >= self.floor_switch_confidence):
+                simulated = vote.floor
+            floors.add(simulated)
+            self._raw_on_floor(obs, simulated)
         if len(floors) > 1:
             raise ValueError(
                 "smooth_walk does not support a walk that changes "
                 "floor; split the walk per floor")
+        self.reset()
+        for obs in observations:
+            self.estimate_with_floor(obs)
         return self._filter.smooth()
 
     def reset(self) -> None:

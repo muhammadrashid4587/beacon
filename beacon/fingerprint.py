@@ -37,6 +37,7 @@ from a surveyed grid, then locate live observations against it:
 import math
 
 from .floors import Position
+from .rssi import _check_rssi
 
 
 def grid_points(width: float, height: float, spacing: float,
@@ -69,6 +70,17 @@ def _axis(start: float, end: float, spacing: float) -> list[float]:
         value += spacing
     points.append(end)
     return points
+
+
+def _check_k(k) -> None:
+    """Validate a neighbour count whole (v0.130.0).
+
+    ``k`` is a count: a bool used to locate as k=1, an inf k
+    silently meant "every cell", and a nan/fractional/string k
+    crashed with TypeError in the slice or the comparison
+    instead of raising ValueError."""
+    if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+        raise ValueError(f"k must be an int of at least 1: got {k!r}")
 
 
 class FingerprintMap:
@@ -148,14 +160,20 @@ class FingerprintMap:
         beacons heard in both — the RMS (rather than the raw
         Euclidean distance) keeps cells comparable when different
         cells were surveyed with different beacons heard.
+
+        The set is validated whole before any cell is scored
+        (v0.130.0): a nan RSSI used to return nan distances (and
+        ``locate`` a nan position), an inf RSSI returned inf
+        distances (and ``locate`` crashed dividing by the
+        resulting zero weight), a bool matched as 1 dBm, and a
+        string or non-mapping crashed with TypeError. Unknown
+        ids still raise, as they always have on this surface.
         """
         if not self._cells:
             raise ValueError("fingerprint map is empty")
-        if k < 1:
-            raise ValueError("k must be at least 1")
-        for beacon_id in observations:
-            if beacon_id not in self.beacon_ids:
-                raise ValueError(f"unknown beacon id: {beacon_id!r}")
+        _check_k(k)
+        _check_rssi(observations, self.beacon_ids,
+                    label="observations", reject_unknown=True)
         scored = []
         for point, (sums, counts) in self._cells.items():
             squared = []
@@ -179,7 +197,8 @@ class FingerprintMap:
         Inverse-distance-weighted centroid of the ``k`` nearest
         cells in RSSI space. An exact fingerprint match (distance
         zero) returns that cell directly; ``k=1`` always returns the
-        single best-matching cell.
+        single best-matching cell. Observations and ``k`` are
+        validated whole first (see ``nearest``).
         """
         neighbours = self.nearest(observations, k)
         if neighbours[0][1] == 0.0:
@@ -331,17 +350,22 @@ class MultiFloorFingerprintMap:
         the classification is a coin toss.
 
         Raises ValueError on an unknown beacon id, an empty
-        observation set, or when no floor's map shares a beacon
-        with the observations.
+        observation set, a reading that is not a finite number,
+        or when no floor's map shares a beacon with the
+        observations. The whole set is validated against every
+        floor's beacons before any floor is scored (v0.130.0):
+        a nan RSSI used to classify with a nan distance at
+        confidence 1.0, because the per-floor ``nearest`` call's
+        result was taken on trust and its ValueError swallowed
+        as "shares no beacons".
         """
+        known = {bid for m in self._maps.values()
+                 for bid in m.beacon_ids}
+        _check_rssi(observations, known, label="observations",
+                    reject_unknown=True)
         if not observations:
             raise ValueError(
                 "floor classification needs at least one observation")
-        known = {bid for m in self._maps.values()
-                 for bid in m.beacon_ids}
-        for beacon_id in observations:
-            if beacon_id not in known:
-                raise ValueError(f"unknown beacon id: {beacon_id!r}")
         distances: dict[int, float] = {}
         for floor, radio_map in self._maps.items():
             # Each floor's map only knows its own beacons, so match
@@ -376,7 +400,10 @@ class MultiFloorFingerprintMap:
         Classifies the floor first (see ``classify_floor``), then
         runs the k-NN lookup within that floor's map only and
         returns a ``Position(x, y, floor, floor_confidence)``.
+        ``k`` and the observations are validated whole before
+        either step (v0.130.0).
         """
+        _check_k(k)
         floor, confidence, _ = self.classify_floor(observations)
         radio_map = self._maps[floor]
         floor_obs = {bid: rssi for bid, rssi in observations.items()

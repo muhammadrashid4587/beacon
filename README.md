@@ -400,7 +400,24 @@ now validates the whole reading before any state moves and
 raises `ValueError` — a rejected reading changes nothing and
 can be corrected and fed again — while unknown beacon ids
 stay ignored, values and all, and an empty RSSI scan still
-ages the merged readings.
+ages the merged readings. The one-shot `estimate`/`locate`
+library methods got the same audit in v0.130.0: an inf RSSI
+inverted to a 0 m distance and silently dragged `estimate` to
+that beacon, a bool estimated and located as 1 dBm, a nan
+returned a nan floor confidence, nan fingerprint distances and
+a nan located position (and classified a floor at confidence
+1.0 on a nan distance), an inf crashed `locate` dividing by a
+zero weight, `k` took a bool as 1 and inf as "every cell", and
+the stateful surfaces moved before they raised — a two-beacon
+set on another floor switched the engine's floor and reset
+its filter, then raised, and `smooth_walk` reset the engine
+before feeding steps one by one, so a bad step halfway
+destroyed the previous track. Every one-shot surface now
+validates the whole input first and raises `ValueError` — a
+rejected estimate moves no floor and no filter, a rejected
+walk leaves the previous track intact — while unknown beacon
+ids still raise, this family's convention, unlike the stream's
+ignore.
 
 Use it as a library:
 
@@ -504,7 +521,14 @@ survey passes over a cell are averaged. A beacon unheard in an
 observation is left out of the comparison rather than filled with
 a made-up value, so a partially-heard vector still locates.
 `radio_map.nearest(observations, k)` returns the ranked cells with
-their RSSI distances for inspection.
+their RSSI distances for inspection. Since v0.130.0 the
+observation set and `k` are validated whole before any cell is
+scored — finite RSSI numbers only, no bools or strings standing
+in for readings, `k` an int of at least 1, unknown ids still
+raising — on `locate`/`nearest` and on the multi-floor map's
+`classify_floor`/`locate`/`locate_with_floor` alike, instead of
+a nan position, an inf crash, or a floor classified at
+confidence 1.0 on a nan distance.
 
 Measured accuracy (simulator, 2 dB RSSI noise, 2 m grid): mean
 error about 2.1 m with a noisy survey, comparable to trilateration's
@@ -2857,7 +2881,22 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   a rejected battery level riding on later positions, a
   device created by a bad first reading, or a drift step
   recorded before its `battery_reports` were rejected.
-  Unknown beacon ids stay ignored, values and all.
+  Unknown beacon ids stay ignored, values and all. The
+  one-shot library methods were audited the same way in
+  v0.130.0: `estimate`/`estimate_raw`/`estimate_with_floor`/
+  `estimate_floor`/`estimate_with_uncertainty` (sigma
+  included), `smooth_walk`, and the fingerprint maps'
+  `locate`/`nearest`/`classify_floor`/`locate_with_floor`
+  validate the whole input — finite RSSI, no bools or
+  strings, an int `k`, a list of mappings for a walk —
+  before any of it is used, so a rejected estimate raises
+  `ValueError` and moves no floor and no filter, and a
+  rejected walk leaves the previous track intact, instead
+  of an inf RSSI dragging the estimate to a beacon, a nan
+  position or floor confidence, a floor switch committed
+  before trilateration raised, or a half-fed filter after
+  `smooth_walk` reset the engine. Unknown beacon ids still
+  raise on these surfaces.
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`
