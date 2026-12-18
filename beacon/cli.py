@@ -45,7 +45,7 @@ from .beacon import Beacon
 from .deployment import (DEFAULT_LOSS_THRESHOLD_DB,
                          DEFAULT_NOISE_THRESHOLD_DB, DeploymentPlan,
                          plan_deployment)
-from .drift import DEFAULT_WINDOW, DriftMonitor
+from .drift import DEFAULT_HISTORY, DEFAULT_WINDOW, DriftMonitor
 from .engine import PositioningEngine
 from .fingerprint import build_fingerprint_map, grid_points
 from .map_overlay import load_track_for_overlay, render_map_overlay
@@ -170,10 +170,18 @@ def _reject_unused_globals(args: argparse.Namespace, mode: str,
 
 
 def _parse_move_beacon(spec: str) -> tuple[str, float, float]:
-    """Parse a --move-beacon ID:DX,DY spec, or raise ValueError."""
+    """Parse a --move-beacon ID:DX,DY spec, or raise ValueError.
+
+    The displacement must be finite: ``inf``/``nan`` used to
+    parse, poison every reading from the moved beacon, and
+    print verdicts over nan residuals, exit 0 (v0.127.0).
+    """
     beacon_id, displacement = spec.split(":", 1)
     dx_text, dy_text = displacement.split(",", 1)
-    return beacon_id, float(dx_text), float(dy_text)
+    dx, dy = float(dx_text), float(dy_text)
+    if not math.isfinite(dx) or not math.isfinite(dy):
+        raise ValueError("--move-beacon displacement must be finite")
+    return beacon_id, dx, dy
 
 
 def run_drift_classify(args: argparse.Namespace) -> int:
@@ -241,8 +249,8 @@ def run_drift_classify(args: argparse.Namespace) -> int:
         try:
             beacon_id, dx, dy = _parse_move_beacon(args.move_beacon)
         except ValueError:
-            print("--move-beacon takes ID:DX,DY, e.g. D:5,-5",
-                  file=sys.stderr)
+            print("--move-beacon takes ID:DX,DY with finite "
+                  "DX,DY, e.g. D:5,-5", file=sys.stderr)
             return 2
         if beacon_id not in known_ids:
             print(f"unknown beacon: {beacon_id!r}", file=sys.stderr)
@@ -269,10 +277,22 @@ def run_drift_classify(args: argparse.Namespace) -> int:
     # the window is 4 sides x steps per side x 2 loops of readings
     # on that floor, and it holds both loops of the doubled walk.
     # The single-floor demo keeps the default 20-reading window.
-    monitor = DriftMonitor(
-        beacons,
-        window=8 * args.steps if args.multifloor else DEFAULT_WINDOW,
-        long_window=args.long_window)
+    window = 8 * args.steps if args.multifloor else DEFAULT_WINDOW
+    try:
+        # Size the history to the walk being classified: the
+        # library's 500-reading default used to crash this path
+        # (traceback, exit 1) for a --long-window past 500 or a
+        # multi-floor --steps past 62, whose per-floor window
+        # alone exceeds it. A long window below the window is
+        # still an error, now exit 2 with the flag named.
+        monitor = DriftMonitor(
+            beacons, window=window, long_window=args.long_window,
+            history=max(DEFAULT_HISTORY, window,
+                        args.long_window or 0))
+    except ValueError as exc:
+        print(str(exc).replace("long_window", "--long-window"),
+              file=sys.stderr)
+        return 2
     for step in steps:
         monitor.feed(step)
 
@@ -361,18 +381,34 @@ def run_drift_sweep_cli(args: argparse.Namespace) -> int:
         print(str(exc).replace("noise_db", "--noise"),
               file=sys.stderr)
         return 2
+    if args.sweep_json is not None:
+        try:
+            write_sweep_json(result, args.sweep_json)
+        except OSError as exc:
+            print(f"cannot write --sweep-json: {exc}",
+                  file=sys.stderr)
+            return 2
     print(format_sweep_table(result))
     if args.sweep_json is not None:
-        write_sweep_json(result, args.sweep_json)
         print(f"\nwrote {args.sweep_json}")
     return 0
 
 
 def _parse_battery_levels(spec: str) -> dict[str, float]:
-    """Parse a --battery-levels ID=LEVEL,... spec, or raise ValueError."""
+    """Parse a --battery-levels ID=LEVEL,... spec, or raise ValueError.
+
+    A beacon listed twice is an error, not a silent overwrite
+    of the first level by the second (``A=0.5,A=0.9`` planned
+    from 0.9 and said nothing, before v0.127.0).
+    """
     levels = {}
     for part in spec.split(","):
         beacon_id, level_text = part.split("=", 1)
+        beacon_id = beacon_id.strip()
+        if beacon_id in levels:
+            raise ValueError(
+                f"duplicate beacon in --battery-levels: "
+                f"{beacon_id!r}")
         levels[beacon_id] = float(level_text)
     return levels
 
@@ -390,7 +426,9 @@ def _deployment_plan(args: argparse.Namespace) -> DeploymentPlan:
     try:
         levels = _parse_battery_levels(args.battery_levels) \
             if args.battery_levels is not None else {}
-    except ValueError:
+    except ValueError as exc:
+        if "duplicate" in str(exc):
+            raise
         raise ValueError(
             "--battery-levels takes ID=LEVEL,... e.g. A=0.9,D=0.2")
     unknown = sorted(set(levels) - known_ids)
@@ -660,6 +698,124 @@ def run_validate_layout(args: argparse.Namespace) -> int:
     return 0 if validation.ok else 1
 
 
+def _validate_mode_flags(parser: argparse.ArgumentParser,
+                         args: argparse.Namespace) -> None:
+    """Reject mode combinations and flags no selected mode can use.
+
+    The v0.127.0 audit, following the ``--noise`` (v0.125.0) and
+    global-flag (v0.126.0) pattern onto the mode-specific flags.
+    Dispatch used to be a precedence chain, so a second mode flag
+    was silently dropped (``--placement --deployment-plan``
+    printed the placement, ``--validate-layout --map-overlay``
+    the verdict) and a mode-specific flag on the wrong surface
+    was silently ignored wherever the chain reached a mode
+    before its gate -- or where it had no gate at all:
+    ``--long-window``, the ``--map-*`` family, ``--battery-
+    levels``/``--drain-rate`` and ``--swap-lead-hours`` ran the
+    default walk untouched, ``--battery-levels`` on a plain
+    ``--map-overlay`` (no ``--map-planner``) and
+    ``--replay-step-seconds`` on the static overlay rendered
+    the identical SVG, and ``--drift-sweep --battery-degrade D``
+    swept without the degrade. Now exactly one mode may be
+    selected, and every mode-specific flag must belong to it
+    (the planner inputs to a planner surface, the replay step
+    to the replay). A flag typed at its default value
+    (``--drain-rate 0.05``, ``--swap-lead-hours 0``,
+    ``--replay-step-seconds 1``, ``--placement-beacons 4``, the
+    sweep defaults) asks for nothing and stays accepted, as
+    with the globals; a flag whose presence is the request
+    (``--objective mean``, ``--battery-levels A=1.0``) is
+    rejected off its surface, as ``--fingerprint-k`` always was.
+    """
+    modes = [flag for flag, selected in (
+        ("--fingerprint", args.fingerprint),
+        ("--placement", args.placement),
+        ("--deployment-plan", args.deployment_plan),
+        ("--replacement-schedule", args.replacement_schedule),
+        ("--drift-classify", args.drift_classify),
+        ("--drift-sweep", args.drift_sweep),
+        ("--validate-layout", args.validate_layout),
+        ("--map-overlay", args.map_overlay is not None),
+    ) if selected]
+    if len(modes) > 1:
+        parser.error(f"{' and '.join(modes)} are separate "
+                     "modes; pick one")
+    mode = modes[0] if modes else None
+
+    planner = (mode in ("--deployment-plan",
+                        "--replacement-schedule")
+               or (mode == "--map-overlay" and args.map_planner))
+    # (flag, present, usable here, what it needs)
+    checks = (
+        ("--fingerprint-k", args.fingerprint_k is not None,
+         mode == "--fingerprint", "--fingerprint"),
+        ("--objective", args.objective is not None,
+         mode == "--placement", "--placement"),
+        ("--refine", args.refine,
+         mode == "--placement", "--placement"),
+        ("--placement-beacons", args.placement_beacons != 4,
+         mode == "--placement", "--placement"),
+        ("--room-width", args.room_width is not None,
+         mode == "--placement", "--placement"),
+        ("--room-height", args.room_height is not None,
+         mode == "--placement", "--placement"),
+        ("--multifloor", args.multifloor,
+         mode == "--drift-classify", "--drift-classify"),
+        ("--battery-degrade", args.battery_degrade is not None,
+         mode == "--drift-classify", "--drift-classify"),
+        ("--move-beacon", args.move_beacon is not None,
+         mode == "--drift-classify", "--drift-classify"),
+        ("--loops", args.loops is not None,
+         mode == "--drift-classify", "--drift-classify"),
+        ("--long-window", args.long_window is not None,
+         mode == "--drift-classify", "--drift-classify"),
+        ("--sweep-loops", args.sweep_loops != "1,2,3,4,5",
+         mode == "--drift-sweep", "--drift-sweep"),
+        ("--sweep-seeds", args.sweep_seeds != "1-100",
+         mode == "--drift-sweep", "--drift-sweep"),
+        ("--sweep-scenarios",
+         args.sweep_scenarios != ",".join(CANONICAL_SCENARIOS),
+         mode == "--drift-sweep", "--drift-sweep"),
+        ("--sweep-telemetry", args.sweep_telemetry,
+         mode == "--drift-sweep", "--drift-sweep"),
+        ("--sweep-json", args.sweep_json is not None,
+         mode == "--drift-sweep", "--drift-sweep"),
+        ("--map-output", args.map_output is not None,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-floor", args.map_floor is not None,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-heatmap", args.map_heatmap,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-planner", args.map_planner,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-drift", args.map_drift,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-forecast", args.map_forecast,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-replay", args.map_replay,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--map-smoothed", args.map_smoothed is not None,
+         mode == "--map-overlay", "--map-overlay"),
+        ("--replay-step-seconds", args.replay_step_seconds != 1.0,
+         mode == "--map-overlay" and args.map_replay,
+         "--map-overlay --map-replay"),
+        ("--battery-levels", args.battery_levels is not None,
+         planner, "--deployment-plan, --replacement-schedule "
+         "or --map-overlay --map-planner"),
+        ("--drain-rate", args.drain_rate != 0.05,
+         planner, "--deployment-plan, --replacement-schedule "
+         "or --map-overlay --map-planner"),
+        ("--swap-lead-hours", args.swap_lead_hours != 0.0,
+         mode == "--replacement-schedule",
+         "--replacement-schedule"),
+    )
+    problems = [f"{flag} needs {needs}"
+                for flag, present, usable, needs in checks
+                if present and not usable]
+    if problems:
+        parser.error("; ".join(problems))
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Simulate a BLE indoor-positioning walk.")
@@ -917,12 +1073,14 @@ def main(argv=None) -> int:
                         "drag toward the ward centre)")
     parser.add_argument("--battery-levels", default=None,
                         metavar="ID=LEVEL,...",
-                        help="with --deployment-plan or --map-planner, "
+                        help="with --deployment-plan, "
+                        "--replacement-schedule or --map-planner, "
                         "each beacon's current charge as a fraction "
                         "of full, e.g. A=0.9,D=0.2 (default: 1.0, "
                         "fresh, for every beacon)")
     parser.add_argument("--drain-rate", type=float, default=0.05,
-                        help="with --deployment-plan or --map-planner, "
+                        help="with --deployment-plan, "
+                        "--replacement-schedule or --map-planner, "
                         "the fraction of a full charge every beacon "
                         "burns per hour (default: 0.05)")
     args = parser.parse_args(argv)
@@ -933,22 +1091,13 @@ def main(argv=None) -> int:
         parser.error(
             "--smoothing-noise-m must be positive and finite")
 
+    _validate_mode_flags(parser, args)
+
     if args.fingerprint:
         return run_fingerprint(args)
 
-    if args.fingerprint_k is not None:
-        parser.error("--fingerprint-k needs --fingerprint")
-
     if args.placement:
         return run_placement(args)
-
-    if (args.objective is not None or args.refine
-            or args.placement_beacons != 4
-            or args.room_width is not None
-            or args.room_height is not None):
-        parser.error("--objective, --refine, "
-                     "--placement-beacons, --room-width and "
-                     "--room-height need --placement")
 
     if args.deployment_plan:
         return run_deployment_plan(args)
@@ -961,20 +1110,6 @@ def main(argv=None) -> int:
 
     if args.drift_sweep:
         return run_drift_sweep_cli(args)
-
-    if (args.battery_degrade is not None or args.move_beacon is not None
-            or args.multifloor or args.loops is not None):
-        parser.error("--battery-degrade, --move-beacon, --multifloor "
-                     "and --loops need --drift-classify")
-
-    if (args.sweep_loops != "1,2,3,4,5"
-            or args.sweep_seeds != "1-100"
-            or args.sweep_scenarios != ",".join(CANONICAL_SCENARIOS)
-            or args.sweep_json is not None
-            or args.sweep_telemetry):
-        parser.error("--sweep-loops, --sweep-seeds, --sweep-scenarios, "
-                     "--sweep-telemetry and --sweep-json need "
-                     "--drift-sweep")
 
     if args.validate_layout:
         return run_validate_layout(args)
@@ -1003,9 +1138,14 @@ def main(argv=None) -> int:
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
                 return 2
-        rows = load_track_for_overlay(args.map_overlay)
-        smoothed_rows = (load_track_for_overlay(args.map_smoothed)
-                         if args.map_smoothed is not None else None)
+        try:
+            rows = load_track_for_overlay(args.map_overlay)
+            smoothed_rows = (
+                load_track_for_overlay(args.map_smoothed)
+                if args.map_smoothed is not None else None)
+        except (OSError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         # --noise is the heatmap's assumed RSSI noise (default
         # 2.0 dB, the library default): before v0.123.0 this path
         # silently ignored it — the same gap v0.121.0 closed for
@@ -1051,8 +1191,14 @@ def main(argv=None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         if args.map_output is not None:
-            with open(args.map_output, "w", encoding="utf-8") as handle:
-                handle.write(svg)
+            try:
+                with open(args.map_output, "w",
+                          encoding="utf-8") as handle:
+                    handle.write(svg)
+            except OSError as exc:
+                print(f"cannot write --map-output: {exc}",
+                      file=sys.stderr)
+                return 2
         else:
             sys.stdout.write(svg)
         return 0

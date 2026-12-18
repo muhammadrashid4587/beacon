@@ -120,9 +120,9 @@ def replacement_schedule(
     time is rejected: a schedule cannot push a swap later than
     the beacon's own forecast.
     """
-    if lead_time_hours < 0:
+    if not math.isfinite(lead_time_hours) or lead_time_hours < 0:
         raise ValueError(
-            "lead_time_hours must not be negative: got "
+            "lead_time_hours must be finite and not negative: got "
             f"{lead_time_hours}")
 
     entries = []

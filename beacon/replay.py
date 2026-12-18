@@ -602,8 +602,9 @@ def render_track_replay(rows: list[dict], beacons: list[Beacon],
         raise ValueError("cannot render a track replay for an empty track")
     if not beacons:
         raise ValueError("cannot render a track replay with no beacons")
-    if seconds_per_step <= 0:
-        raise ValueError("seconds_per_step must be positive")
+    if not math.isfinite(seconds_per_step) or seconds_per_step <= 0:
+        raise ValueError(
+            "seconds_per_step must be positive and finite")
     if floor is None:
         floor = _most_common_floor(rows)
     floor_rows = [row for row in rows if row["floor"] == floor]

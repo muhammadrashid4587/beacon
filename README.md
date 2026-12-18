@@ -337,7 +337,34 @@ those surfaces is now rejected (exit 2), the default typed
 or not stays accepted, and `--steps` below 1 where steps
 are used is an error instead of an IndexError crash on the
 default walk or all-`uncertain` verdicts over an empty
-`--drift-classify` walk, as it was before.
+`--drift-classify` walk, as it was before. The mode-specific
+flags got the same audit in v0.127.0: dispatch was a
+precedence chain, so a second mode flag was silently dropped
+(`--placement --deployment-plan` printed the placement) and a
+mode-specific flag on the wrong surface was silently ignored
+wherever the chain reached a mode before its gate, or where
+it had no gate at all — `--long-window`, the `--map-*`
+family, `--battery-levels`/`--drain-rate` and
+`--swap-lead-hours` ran the default walk untouched,
+`--battery-levels` on a plain `--map-overlay` (no
+`--map-planner`) and `--replay-step-seconds` on the static
+overlay rendered the identical SVG, and `--drift-sweep
+--battery-degrade D` swept without the degrade. Exactly one
+mode may now be selected and every mode-specific flag must
+belong to it (exit 2, every offending flag named; a default
+typed or not stays accepted). Invalid values inside a mode
+were fixed with it: a non-finite `--drain-rate` printed
+`nan`/`0.0` forecast hours, a non-finite `--swap-lead-hours`
+read as "now", a non-finite `--replay-step-seconds` rendered
+nan timing, a non-finite `--move-beacon` displacement
+printed verdicts over nan residuals, `--long-window` below
+the window crashed with a traceback (a long window past the
+monitor's old 500-reading history, or a multi-floor walk
+whose window outgrew it, crashed too — the history now sizes
+to the walk), a duplicated `--battery-levels` beacon
+silently overwrote the first level, and a missing map input
+or unwritable map/sweep-JSON output crashed instead of
+exiting 2.
 
 Use it as a library:
 
@@ -2736,6 +2763,29 @@ and brings mean error back to 2.2–2.5 m across seeds 1, 2, 3, 7, 11
   the library's `rectangular_walk` / `two_floor_walk` reject
   `steps_per_side` below 1 instead of returning an empty
   path.
+  The mode-specific flags were audited in v0.127.0: exactly
+  one mode may be selected (a second mode flag used to be
+  silently dropped by the dispatch precedence chain) and
+  every mode-specific flag must belong to the selected mode
+  — `--long-window`, the `--map-*` family,
+  `--battery-levels`/`--drain-rate` (planner surfaces only:
+  `--deployment-plan`, `--replacement-schedule`,
+  `--map-overlay --map-planner`), `--swap-lead-hours`
+  (`--replacement-schedule` only) and
+  `--replay-step-seconds` (the replay only) were silently
+  ignored on surfaces that cannot use them, the default
+  walk included. Non-finite `--drain-rate`,
+  `--swap-lead-hours`, `--replay-step-seconds` and
+  `--move-beacon` values, a duplicated `--battery-levels`
+  beacon, and missing/unwritable map and sweep-JSON paths
+  are errors (exit 2) instead of nan output, a silent
+  overwrite or a traceback; `--long-window` below the
+  window is an error with the flag named, and the monitor
+  history sizes to the walk so a long window past 500 (or a
+  multi-floor `--steps` past 62) classifies instead of
+  crashing. The library entry points reject the non-finite
+  values of their own (`BatteryModel`,
+  `replacement_schedule`, `render_track_replay`).
 - Deployment planner (when does each beacon go dark?) — done:
   `plan_deployment` forecasts each beacon's hours to dark, to 3 dB
   of RSSI loss, and to 2 dB of extra noise from its `BatteryModel`

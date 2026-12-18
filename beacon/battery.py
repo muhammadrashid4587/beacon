@@ -47,6 +47,7 @@ ground truth no deployment has.
 Pure standard library, no dependencies.
 """
 
+import math
 from dataclasses import dataclass
 import random
 
@@ -74,21 +75,24 @@ class BatteryModel:
         if not 0.0 < self.initial <= 1.0:
             raise ValueError(
                 f"initial must be in (0, 1]: got {self.initial}")
-        if self.drain_rate_per_hour < 0:
+        if (not math.isfinite(self.drain_rate_per_hour)
+                or self.drain_rate_per_hour < 0):
             raise ValueError(
-                "drain_rate_per_hour must not be negative: got "
-                f"{self.drain_rate_per_hour}")
+                "drain_rate_per_hour must be finite and not "
+                f"negative: got {self.drain_rate_per_hour}")
         if not 0.0 <= self.cutoff < self.initial:
             raise ValueError(
                 f"cutoff must be in [0, initial): got {self.cutoff}")
-        if self.max_rssi_loss_db < 0:
+        if (not math.isfinite(self.max_rssi_loss_db)
+                or self.max_rssi_loss_db < 0):
             raise ValueError(
-                "max_rssi_loss_db must not be negative: got "
-                f"{self.max_rssi_loss_db}")
-        if self.max_extra_noise_db < 0:
+                "max_rssi_loss_db must be finite and not "
+                f"negative: got {self.max_rssi_loss_db}")
+        if (not math.isfinite(self.max_extra_noise_db)
+                or self.max_extra_noise_db < 0):
             raise ValueError(
-                "max_extra_noise_db must not be negative: got "
-                f"{self.max_extra_noise_db}")
+                "max_extra_noise_db must be finite and not "
+                f"negative: got {self.max_extra_noise_db}")
 
     def level_at(self, elapsed_s: float) -> float:
         """Remaining charge after ``elapsed_s`` seconds, 0 to 1.
