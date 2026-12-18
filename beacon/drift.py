@@ -2044,6 +2044,115 @@ def confirm_battery_sag(first: DriftClassification,
         "little to confirm — walk it again, longer")
 
 
+# --- DriftMonitor constructor input audit (v0.142.0) -------------
+# Following the PositioningEngine audit (v0.141.0): the monitor
+# every tracker wraps still took its configuration on trust. A
+# string/dict layout and a non-``Beacon`` entry crashed with
+# AttributeError, and a duplicated beacon id silently overwrote
+# the earlier beacon in the id dict (and shared one set of
+# windows between the two). The count tunables were compared, not
+# checked: a nan ``window``/``min_samples``/``revisit_gap``/
+# ``long_window`` passed every comparison (nan compares False to
+# everything) and constructed, a fractional or float ``window``/
+# ``history``/``long_window`` crashed inside the first
+# observation's deque, a bool ``min_samples``/``revisit_gap`` read
+# as 1, and a string count crashed with TypeError. The float
+# tunables were the same: a bool read as 1.0, a nan/inf threshold,
+# noise level, radius, floor model or battery loss constructed
+# fine — a nan ``drift_threshold_db`` never alarms, an inf
+# ``noise_db`` never reads noisy, a nan ``window_distance_m``
+# rode along unchecked under the readings unit, which never
+# reads it — and a string one crashed with TypeError. The
+# constructor now validates the whole input first and raises
+# ValueError before any state exists, while every shape the
+# library legitimately passes still constructs: a tuple or
+# single-beacon layout, int float-tunables, a zero
+# ``floor_attenuation_db``, ``long_window=None`` (the full
+# history) and a valid distance window under either unit.
+
+
+def _check_monitor_inputs(beacons, window, window_unit,
+                          window_distance_m, drift_threshold_db,
+                          min_samples, noise_db, history,
+                          revisit_gap, revisit_radius_m,
+                          floor_height_m, floor_attenuation_db,
+                          long_window,
+                          battery_max_rssi_loss_db) -> tuple:
+    """The monitor configuration whole, before any state exists.
+
+    Returns ``(layout, long_window)``: the layout as a fresh
+    list, so mutating the caller's list afterwards cannot
+    rewrite a running monitor's beacons, and the long window
+    resolved (None means the full history).
+    """
+    if not isinstance(beacons, (list, tuple)):
+        raise ValueError(
+            f"beacons must be a list or tuple of Beacon: "
+            f"got {beacons!r}")
+    if len(beacons) < 1:
+        raise ValueError("drift monitor needs at least one beacon")
+    seen = set()
+    for beacon in beacons:
+        if not isinstance(beacon, Beacon):
+            raise ValueError(f"not a Beacon: {beacon!r}")
+        if beacon.id in seen:
+            raise ValueError(
+                f"duplicate beacon id {beacon.id!r}: one beacon "
+                f"cannot count twice in a layout")
+        seen.add(beacon.id)
+    for label, count in (("window", window),
+                         ("min_samples", min_samples),
+                         ("history", history),
+                         ("revisit_gap", revisit_gap),
+                         ("long_window", long_window)):
+        if count is None and label == "long_window":
+            continue
+        if (not isinstance(count, int)
+                or isinstance(count, bool)
+                or count < 1):
+            raise ValueError(
+                f"{label} must be an int of at least 1: "
+                f"got {count!r}")
+    if window_unit not in WINDOW_UNITS:
+        raise ValueError(
+            "window_unit must be one of "
+            f"{', '.join(WINDOW_UNITS)}: got {window_unit!r}")
+    for label, value, allow_zero in (
+            ("window_distance_m", window_distance_m, False),
+            ("drift_threshold_db", drift_threshold_db, False),
+            ("noise_db", noise_db, False),
+            ("revisit_radius_m", revisit_radius_m, False),
+            ("floor_height_m", floor_height_m, False),
+            ("floor_attenuation_db", floor_attenuation_db, True),
+            ("battery_max_rssi_loss_db",
+             battery_max_rssi_loss_db, False)):
+        _check_finite_number(value, label)
+        if (value < 0 if allow_zero else value <= 0):
+            raise ValueError(
+                f"{label} must be "
+                f"{'non-negative' if allow_zero else 'positive'}: "
+                f"got {value!r}")
+    if min_samples > window:
+        raise ValueError(
+            "min_samples cannot exceed window: "
+            f"got min_samples={min_samples}, window={window}")
+    if history < window:
+        raise ValueError(
+            "history must be at least window: "
+            f"got history={history}, window={window}")
+    if long_window is None:
+        long_window = history
+    if long_window < window:
+        raise ValueError(
+            "long_window must be at least window: "
+            f"got long_window={long_window}, window={window}")
+    if long_window > history:
+        raise ValueError(
+            "long_window cannot exceed history: "
+            f"got long_window={long_window}, history={history}")
+    return list(beacons), long_window
+
+
 class DriftMonitor:
     """Watch a stream of observations for beacons drifting off calibration.
 
@@ -2097,6 +2206,18 @@ class DriftMonitor:
     an empty cell (6 dB by default, matching ``BatteryModel``),
     used to convert a reported battery decline into the RSSI
     loss it predicts — see ``observe_battery``.
+
+    The configuration is validated whole at construction
+    (v0.142.0) and raises ValueError eagerly — the layout must
+    be a list or tuple of at least one ``Beacon`` with unique
+    ids, the counts (``window``, ``min_samples``, ``history``,
+    ``revisit_gap``, ``long_window``) ints of at least 1 with
+    ``min_samples`` no more than ``window`` and ``window`` no
+    more than ``long_window`` no more than ``history``, and the
+    float tunables finite numbers of the right sign under
+    either window unit — so a bad configuration fails where it
+    was made instead of never alarming, or crashing inside the
+    first observation.
     """
 
     def __init__(self, beacons: list[Beacon],
@@ -2114,52 +2235,12 @@ class DriftMonitor:
                  long_window: int | None = None,
                  battery_max_rssi_loss_db: float =
                  DEFAULT_BATTERY_MAX_RSSI_LOSS_DB):
-        if not beacons:
-            raise ValueError("drift monitor needs at least one beacon")
-        if window < 1:
-            raise ValueError("window must be at least 1")
-        if window_unit not in WINDOW_UNITS:
-            raise ValueError(
-                "window_unit must be one of "
-                f"{', '.join(WINDOW_UNITS)}: got {window_unit!r}")
-        if window_distance_m <= 0:
-            raise ValueError("window_distance_m must be positive")
-        if drift_threshold_db <= 0:
-            raise ValueError("drift_threshold_db must be positive")
-        if min_samples < 1:
-            raise ValueError("min_samples must be at least 1")
-        if min_samples > window:
-            raise ValueError("min_samples cannot exceed window")
-        if noise_db <= 0:
-            raise ValueError("noise_db must be positive")
-        if history < window:
-            raise ValueError(
-                "history must be at least window: "
-                f"got history={history}, window={window}")
-        if revisit_gap < 1:
-            raise ValueError("revisit_gap must be at least 1")
-        if revisit_radius_m <= 0:
-            raise ValueError("revisit_radius_m must be positive")
-        if floor_height_m <= 0:
-            raise ValueError("floor_height_m must be positive")
-        if floor_attenuation_db < 0:
-            raise ValueError("floor_attenuation_db cannot be negative")
-        if long_window is None:
-            long_window = history
-        if long_window < 1:
-            raise ValueError("long_window must be at least 1")
-        if long_window < window:
-            raise ValueError(
-                "long_window must be at least window: "
-                f"got long_window={long_window}, window={window}")
-        if long_window > history:
-            raise ValueError(
-                "long_window cannot exceed history: "
-                f"got long_window={long_window}, history={history}")
-        if battery_max_rssi_loss_db <= 0:
-            raise ValueError(
-                "battery_max_rssi_loss_db must be positive: got "
-                f"{battery_max_rssi_loss_db}")
+        beacons, long_window = _check_monitor_inputs(
+            beacons, window, window_unit, window_distance_m,
+            drift_threshold_db, min_samples, noise_db, history,
+            revisit_gap, revisit_radius_m, floor_height_m,
+            floor_attenuation_db, long_window,
+            battery_max_rssi_loss_db)
         self._beacons = {b.id: b for b in beacons}
         self._window = window
         self._window_unit = window_unit

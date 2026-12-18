@@ -619,6 +619,25 @@ whole input first and raises `ValueError` before any state
 exists, while a tuple layout, an int exponent, an int
 confidence of 1 and a valid window under either filter still
 construct and estimate.
+The `DriftMonitor` constructor got the same audit in
+v0.142.0: a string or dict layout and a non-`Beacon` entry
+crashed with AttributeError, a duplicated beacon id silently
+overwrote the earlier beacon in the id dict, a nan `window`,
+`min_samples`, `revisit_gap` or `long_window` passed every
+comparison (nan compares False to everything) and constructed,
+a fractional or float `window`/`history`/`long_window` crashed
+inside the first observation's deque, a bool `min_samples` or
+`revisit_gap` read as 1, and the float tunables took bools as
+1.0 and nan/inf values that never alarm or never read noisy —
+a nan `drift_threshold_db` never alarms, an inf `noise_db`
+never reads noisy, and a nan `window_distance_m` rode along
+unchecked under the readings unit, which never reads it —
+while a string tunable crashed with TypeError. The constructor
+now validates the whole input first and raises `ValueError`
+before any state exists, while a tuple or single-beacon
+layout, int float-tunables, a zero `floor_attenuation_db`,
+`long_window=None` and a valid distance window under either
+unit still construct and observe.
 
 Use it as a library:
 
