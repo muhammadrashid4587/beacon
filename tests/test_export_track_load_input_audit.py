@@ -262,7 +262,10 @@ class LoadCsvAuditTest(unittest.TestCase):
 
 class WriteAuditTest(unittest.TestCase):
     def test_rejected_write_leaves_output_untouched(self):
-        bad = [_position(x=NAN)]
+        # A nan x no longer constructs (LivePosition audit,
+        # v0.154.0); an id carrying the CSV separator still
+        # constructs and is rejected at export instead.
+        bad = [_position(heard=("A;B",))]
         writers = [
             lambda path: export_track_json(bad, path),
             lambda path: export_track_csv(bad, path),

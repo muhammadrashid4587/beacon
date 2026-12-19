@@ -850,6 +850,27 @@ copied, while int coordinates, a basement floor, a zero
 `floor_confidence` (the hysteresis case), a tied vote and a
 zero score beside the winner still construct as before.
 
+
+The `LivePosition` constructor got the same audit in
+v0.154.0: `Position` and `FloorEstimate` were audited in
+v0.153.0, but the result type the live tracker hands every
+caller validated nothing, so a nan `t`, a string coordinate, a
+bool floor silently meaning floor 1 and a `floor_confidence`
+of 2 all constructed, a string `heard` rode along to export
+as one beacon per character, duplicate heard and battery ids
+and a battery level of 2 were accepted, and list fields
+aliased the caller's list so mutating it afterwards rewrote
+the frozen position — the export audit caught some of this at
+export time, far from the mistake. The constructor now
+validates the whole input first and raises `ValueError` —
+every field's type and finiteness before any range or
+duplicate check, so the error names the field that is
+actually bad — list fields are copied to tuples and numbers
+normalised to float, while int coordinates, a basement floor,
+a zero `floor_confidence` and a beacon both heard and
+excluded (the readmission state the tracker itself emits
+while a dark beacon's streak runs) still construct as before.
+
 Use it as a library:
 
 ```python

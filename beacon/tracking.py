@@ -79,7 +79,7 @@ from .drift import (DriftAlarm, DriftClassification, DriftMonitor,
                     _check_finite_number, _check_rssi,
                     confirm_battery_sag)
 from .engine import PositioningEngine
-from .rssi import distance_to_rssi
+from .rssi import _finite_float, distance_to_rssi
 from .schedule import (REASON_DARK, REASON_LOSS, REASON_NEVER, REASON_NOISE)
 from .simulate import rectangular_walk, simulate_walk
 from .uncertainty import PositionUncertainty
@@ -298,6 +298,69 @@ def drift_alerts(alarms: tuple[DriftAlarm, ...]) -> tuple[str, ...]:
         for alarm in alarms)
 
 
+# --- LivePosition constructor audit (v0.154.0) ------------------
+# Position / FloorEstimate were audited in v0.153.0, but the
+# result type the live tracker hands every caller validated
+# nothing: a nan ``t``, a string coordinate, a bool floor
+# (silently floor 1) and a ``floor_confidence`` of 2 all
+# constructed, a string ``heard`` rode along to export as one
+# beacon per character, duplicate heard / battery ids and a
+# battery level of 2 were accepted, and list fields aliased
+# the caller's list so mutating it afterwards rewrote the
+# frozen position. The export audit (v0.137.0) caught some
+# of this at export time,
+# far from the mistake. The constructor now validates the
+# whole input first — every field's type and finiteness before
+# any range or consistency check, so the error names the field
+# that is actually bad — and raises ValueError. List fields
+# are copied to tuples (the export surface already accepted
+# lists), numbers are normalised to float, and the nested
+# result types are type-checked here; their own fields remain
+# their own constructors' business.
+
+
+def _check_id_tuple(value, label: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(
+            f"{label} must be a tuple of beacon ids: "
+            f"got {value!r}")
+    for entry in value:
+        if not isinstance(entry, str) or not entry:
+            raise ValueError(
+                f"{label} entries must be non-empty beacon "
+                f"ids: got {entry!r}")
+    return tuple(value)
+
+
+def _check_typed_tuple(value, label: str, entry_type) -> tuple:
+    if not isinstance(value, (list, tuple)) or not all(
+            isinstance(entry, entry_type) for entry in value):
+        raise ValueError(
+            f"{label} must be a tuple of "
+            f"{entry_type.__name__}: got {value!r}")
+    return tuple(value)
+
+
+def _check_text_tuple(value, label: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(
+            f"{label} must be a tuple of strings: got {value!r}")
+    for entry in value:
+        if not isinstance(entry, str) or not entry:
+            raise ValueError(
+                f"{label} entries must be non-empty strings: "
+                f"got {entry!r}")
+    return tuple(value)
+
+
+def _check_no_duplicates(ids, label: str) -> None:
+    # repr keys, as in the export audit: a nested id of an
+    # unhashable type must raise ValueError here, not TypeError.
+    seen = [repr(beacon_id) for beacon_id in ids]
+    if len(set(seen)) != len(seen):
+        raise ValueError(f"{label} has duplicates: {ids!r}")
+
+
 @dataclass(frozen=True)
 class LivePosition:
     """One live position estimate, emitted per reading.
@@ -351,6 +414,17 @@ class LivePosition:
     recomputed per step, never latched, so a dashboard sees
     the evidence arrive rather than a verdict appearing from
     nowhere at the end.
+
+    Validated at construction (v0.154.0): ``t``, ``x`` and
+    ``y`` finite numbers, ``floor`` an int,
+    ``floor_confidence`` a finite number in [0, 1] (0 is the
+    hysteresis case), ``uncertainty`` a ``PositionUncertainty``
+    or None, ``heard`` a tuple of distinct non-empty beacon
+    ids, ``battery`` distinct ``(id, level)`` pairs with each
+    level in [0, 1], and the remaining fields tuples of
+    their stated entry types
+    (lists are accepted and copied to tuples, so the frozen
+    position cannot be rewritten through the caller's list).
     """
 
     t: float
@@ -368,6 +442,121 @@ class LivePosition:
     drift_alerts: tuple[str, ...] = ()
     drift_classifications: tuple[DriftClassification, ...] = ()
     rewalk_confirmations: tuple[RewalkConfirmation, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type and finiteness,
+        # in declaration order, before any range or consistency
+        # check below — a bad ``heard`` beside an out-of-range
+        # confidence names ``heard``, not the range.
+        t = _finite_float(self.t, "t")
+        x = _finite_float(self.x, "x")
+        y = _finite_float(self.y, "y")
+        if not isinstance(self.floor, int) or isinstance(
+                self.floor, bool):
+            raise ValueError(
+                f"floor must be an int: got {self.floor!r}")
+        confidence = _finite_float(
+            self.floor_confidence, "floor_confidence")
+        if self.uncertainty is not None and not isinstance(
+                self.uncertainty, PositionUncertainty):
+            raise ValueError(
+                "uncertainty must be a PositionUncertainty or "
+                f"None: got {self.uncertainty!r}")
+        heard = _check_id_tuple(self.heard, "heard")
+        excluded = _check_typed_tuple(
+            self.excluded, "excluded", ExcludedBeacon)
+        for entry in excluded:
+            if not isinstance(entry.id, str) or not entry.id:
+                raise ValueError(
+                    "excluded entries must name a non-empty "
+                    f"beacon id: got {entry.id!r}")
+            if not isinstance(entry.reason, str) \
+                    or not entry.reason:
+                raise ValueError(
+                    "excluded entries must carry a non-empty "
+                    f"reason: got {entry.reason!r}")
+        if not isinstance(self.battery, (list, tuple)):
+            raise ValueError(
+                "battery must be a tuple of (beacon id, level) "
+                f"pairs: got {self.battery!r}")
+        battery = []
+        for pair in self.battery:
+            if not isinstance(pair, (list, tuple)) \
+                    or len(pair) != 2:
+                raise ValueError(
+                    "battery must be a tuple of (beacon id, "
+                    f"level) pairs: got {self.battery!r}")
+            beacon_id, level = pair
+            if not isinstance(beacon_id, str) or not beacon_id:
+                raise ValueError(
+                    "battery entries must name a non-empty "
+                    f"beacon id: got {beacon_id!r}")
+            battery.append((beacon_id, _finite_float(
+                level, f"battery level for beacon "
+                       f"{beacon_id!r}")))
+        battery = tuple(battery)
+        forecasts = _check_typed_tuple(
+            self.forecasts, "forecasts", ForecastFlag)
+        forecast_alerts = _check_text_tuple(
+            self.forecast_alerts, "forecast_alerts")
+        drift_alarms = _check_typed_tuple(
+            self.drift_alarms, "drift_alarms", DriftAlarm)
+        drift_alerts = _check_text_tuple(
+            self.drift_alerts, "drift_alerts")
+        drift_classifications = _check_typed_tuple(
+            self.drift_classifications, "drift_classifications",
+            DriftClassification)
+        rewalk_confirmations = _check_typed_tuple(
+            self.rewalk_confirmations, "rewalk_confirmations",
+            RewalkConfirmation)
+        # Ranges and consistency, once the whole input is known
+        # to be the right shape.
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError(
+                f"floor_confidence must be in [0, 1]: "
+                f"got {self.floor_confidence!r}")
+        for beacon_id, level in battery:
+            if not 0.0 <= level <= 1.0:
+                raise ValueError(
+                    f"battery level must be in [0, 1]: "
+                    f"got {level!r} for beacon {beacon_id!r}")
+        _check_no_duplicates(heard, "heard")
+        _check_no_duplicates(
+            [entry.id for entry in excluded], "excluded")
+        _check_no_duplicates(
+            [beacon_id for beacon_id, _ in battery], "battery")
+        _check_no_duplicates(
+            [flag.beacon_id for flag in forecasts], "forecasts")
+        _check_no_duplicates(
+            [alarm.id for alarm in drift_alarms], "drift_alarms")
+        _check_no_duplicates(
+            [entry.id for entry in drift_classifications],
+            "drift_classifications")
+        _check_no_duplicates(
+            [entry.id for entry in rewalk_confirmations],
+            "rewalk_confirmations")
+        # No heard/excluded disjointness check: a dark beacon
+        # heard again sits in both while its readmission
+        # streak runs (``heard`` is the fresh set the estimate
+        # was built from, ``excluded`` records it is not
+        # trusted back yet), so the tracker itself emits that
+        # overlap and the constructor must accept it.
+        object.__setattr__(self, "t", t)
+        object.__setattr__(self, "x", x)
+        object.__setattr__(self, "y", y)
+        object.__setattr__(self, "floor_confidence", confidence)
+        object.__setattr__(self, "heard", heard)
+        object.__setattr__(self, "excluded", excluded)
+        object.__setattr__(self, "battery", battery)
+        object.__setattr__(self, "forecasts", forecasts)
+        object.__setattr__(self, "forecast_alerts",
+                           forecast_alerts)
+        object.__setattr__(self, "drift_alarms", drift_alarms)
+        object.__setattr__(self, "drift_alerts", drift_alerts)
+        object.__setattr__(self, "drift_classifications",
+                           drift_classifications)
+        object.__setattr__(self, "rewalk_confirmations",
+                           rewalk_confirmations)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output and dashboards."""
