@@ -62,6 +62,7 @@ from .battery import BatteryModel, BatteryTelemetry
 from .beacon import Beacon
 from .drift import DriftMonitor
 from .engine import PositioningEngine
+from .rssi import _finite_float
 from .simulate import rectangular_walk, simulate_walk
 from .tracking import LiveTracker
 
@@ -179,9 +180,29 @@ def build_steps(seed: int, loops: int, scenario: str,
     return steps
 
 
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 @dataclass
 class WalkResult:
-    """One walk through the live tracker: verdicts, alarms, restarts."""
+    """One walk through the live tracker: verdicts, alarms, restarts.
+
+    Validated at construction (v0.160.0), following the
+    ``MultiDeviceTrackReport`` (v0.159.0) audit: an int seed,
+    at least one loop, a known scenario, a verdict for exactly
+    the ward's four beacons (so ``verdict_d`` cannot KeyError)
+    with each verdict a known one, an alarming set naming only
+    those beacons, and a restart count of at least 0. The whole
+    input's types are checked before any membership or range,
+    so the error names the field that is actually bad, and
+    ``verdicts`` is copied and ``alarming`` normalised to a
+    frozenset, so later mutation of the caller's containers
+    does not rewrite the result. Beyond that the figures are
+    not cross-gated: an alarming beacon whose verdict is
+    healthy, and any seed a walk could be seeded with, still
+    construct as before.
+    """
 
     seed: int
     loops: int
@@ -189,6 +210,73 @@ class WalkResult:
     verdicts: dict[str, str]
     alarming: frozenset[str]
     restarts: int
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type before any
+        # membership or range, so a string restarts beside an
+        # unknown scenario names the restarts.
+        for field in ("seed", "loops", "restarts"):
+            value = getattr(self, field)
+            if not _is_int(value):
+                raise ValueError(
+                    f"walk result {field} must be an int: "
+                    f"got {value!r}")
+        if not isinstance(self.scenario, str):
+            raise ValueError(
+                "walk result scenario must be a known scenario: "
+                f"got {self.scenario!r}")
+        if not isinstance(self.verdicts, dict):
+            raise ValueError(
+                "walk result verdicts must be a dict of beacon "
+                f"id to verdict: got {self.verdicts!r}")
+        for beacon_id, verdict in self.verdicts.items():
+            if not isinstance(beacon_id, str) or not beacon_id:
+                raise ValueError(
+                    "walk result verdicts keys must be non-empty "
+                    f"string beacon ids: got {beacon_id!r}")
+            if not isinstance(verdict, str):
+                raise ValueError(
+                    f"walk result verdicts[{beacon_id!r}] must "
+                    f"be a known verdict: got {verdict!r}")
+        if not isinstance(self.alarming, (set, frozenset)):
+            raise ValueError(
+                "walk result alarming must be a frozenset of "
+                f"beacon ids: got {self.alarming!r}")
+        for beacon_id in self.alarming:
+            if not isinstance(beacon_id, str) or not beacon_id:
+                raise ValueError(
+                    "walk result alarming must hold non-empty "
+                    f"string beacon ids: got {beacon_id!r}")
+        # Then membership, ranges and the ward's beacon set.
+        if self.loops < 1:
+            raise ValueError(
+                "walk result loops must be at least 1: "
+                f"got {self.loops!r}")
+        if self.scenario not in ALL_SCENARIOS:
+            raise ValueError(
+                "walk result scenario must be a known scenario: "
+                f"got {self.scenario!r}")
+        beacon_ids = {beacon.id for beacon in default_beacons()}
+        if set(self.verdicts) != beacon_ids:
+            raise ValueError(
+                "walk result verdicts must hold exactly the "
+                f"beacons {sorted(beacon_ids)}: "
+                f"got {sorted(self.verdicts)}")
+        for beacon_id, verdict in self.verdicts.items():
+            if verdict not in VERDICTS:
+                raise ValueError(
+                    f"walk result verdicts[{beacon_id!r}] must "
+                    f"be a known verdict: got {verdict!r}")
+        if not set(self.alarming) <= beacon_ids:
+            raise ValueError(
+                "walk result alarming names beacons outside "
+                f"the ward: got {sorted(self.alarming)}")
+        if self.restarts < 0:
+            raise ValueError(
+                "walk result restarts must not be negative: "
+                f"got {self.restarts!r}")
+        self.verdicts = dict(self.verdicts)
+        self.alarming = frozenset(self.alarming)
 
     @property
     def verdict_d(self) -> str:
@@ -272,7 +360,22 @@ def run_walk(seed: int, loops: int, scenario: str,
 
 @dataclass
 class SweepCell:
-    """One scenario on one loop count: the tallies over its seeds."""
+    """One scenario on one loop count: the tallies over its seeds.
+
+    Validated at construction (v0.160.0): a known scenario, at
+    least one loop, a non-empty tuple of int seeds (so
+    ``to_dict`` can name the range), verdict tallies keyed by
+    known verdicts and fake-sag tallies keyed by the beacons
+    other than the target — each count between 0 and the seed
+    count, the verdict tally summing to the seed count, and
+    ``alarms_d`` likewise within it — and a finite, non-negative
+    restart median normalised to float. The whole input's types
+    and finiteness are checked before any membership, range or
+    tally relation. The default empty tallies still construct
+    (a cell not yet filled), as does a zero count entry and
+    seeds in any order; the tally dicts are copied and a list
+    of seeds normalised to a tuple.
+    """
 
     scenario: str
     loops: int
@@ -281,6 +384,102 @@ class SweepCell:
     alarms_d: int = 0
     fake_sags: dict[str, int] = field(default_factory=dict)
     restarts_median: float = 0.0
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type and finiteness
+        # before any membership, range or tally relation, so a
+        # nan restart median beside an unknown scenario names
+        # the median.
+        if not isinstance(self.scenario, str):
+            raise ValueError(
+                "sweep cell scenario must be a known scenario: "
+                f"got {self.scenario!r}")
+        for field in ("loops", "alarms_d"):
+            value = getattr(self, field)
+            if not _is_int(value):
+                raise ValueError(
+                    f"sweep cell {field} must be an int: "
+                    f"got {value!r}")
+        if not isinstance(self.seeds, (list, tuple)):
+            raise ValueError(
+                "sweep cell seeds must be a non-empty tuple of "
+                f"int seeds: got {self.seeds!r}")
+        for seed in self.seeds:
+            if not _is_int(seed):
+                raise ValueError(
+                    "sweep cell seeds must hold int seeds: "
+                    f"got {seed!r}")
+        for field in ("verdicts_d", "fake_sags"):
+            tally = getattr(self, field)
+            if not isinstance(tally, dict):
+                raise ValueError(
+                    f"sweep cell {field} must be a dict of "
+                    f"counts: got {tally!r}")
+            for key, count in tally.items():
+                if not isinstance(key, str) or not key:
+                    raise ValueError(
+                        f"sweep cell {field} keys must be "
+                        f"non-empty strings: got {key!r}")
+                if not _is_int(count):
+                    raise ValueError(
+                        f"sweep cell {field}[{key!r}] must be "
+                        f"an int count: got {count!r}")
+        restarts_median = _finite_float(
+            self.restarts_median, "sweep cell restarts_median")
+        # Then membership, ranges and the tally relations.
+        if self.scenario not in ALL_SCENARIOS:
+            raise ValueError(
+                "sweep cell scenario must be a known scenario: "
+                f"got {self.scenario!r}")
+        if self.loops < 1:
+            raise ValueError(
+                "sweep cell loops must be at least 1: "
+                f"got {self.loops!r}")
+        if not self.seeds:
+            raise ValueError(
+                "sweep cell seeds must be a non-empty tuple of "
+                f"int seeds: got {self.seeds!r}")
+        n_seeds = len(self.seeds)
+        for verdict in self.verdicts_d:
+            if verdict not in VERDICTS:
+                raise ValueError(
+                    "sweep cell verdicts_d keys must be known "
+                    f"verdicts: got {verdict!r}")
+        other_ids = ({beacon.id for beacon in default_beacons()}
+                     - {TARGET_BEACON})
+        for beacon_id in self.fake_sags:
+            if beacon_id not in other_ids:
+                raise ValueError(
+                    "sweep cell fake_sags keys must be beacons "
+                    f"other than {TARGET_BEACON!r}: "
+                    f"got {beacon_id!r}")
+        for field in ("verdicts_d", "fake_sags"):
+            for key, count in getattr(self, field).items():
+                if not 0 <= count <= n_seeds:
+                    raise ValueError(
+                        f"sweep cell {field}[{key!r}] ({count!r}) "
+                        f"lies outside 0..{n_seeds} seeds")
+        # A filled cell's verdict tally accounts for every
+        # seed; the default empty tally is a cell not yet
+        # filled and still constructs.
+        if self.verdicts_d and sum(
+                self.verdicts_d.values()) != n_seeds:
+            raise ValueError(
+                "sweep cell verdicts_d counts "
+                f"({sum(self.verdicts_d.values())!r}) do not "
+                f"sum to the {n_seeds} seeds")
+        if not 0 <= self.alarms_d <= n_seeds:
+            raise ValueError(
+                f"sweep cell alarms_d ({self.alarms_d!r}) lies "
+                f"outside 0..{n_seeds} seeds")
+        if restarts_median < 0.0:
+            raise ValueError(
+                "sweep cell restarts_median must not be "
+                f"negative: got {self.restarts_median!r}")
+        self.seeds = tuple(self.seeds)
+        self.verdicts_d = dict(self.verdicts_d)
+        self.fake_sags = dict(self.fake_sags)
+        self.restarts_median = restarts_median
 
     def to_dict(self) -> dict:
         """JSON-friendly form of this cell."""
@@ -303,10 +502,42 @@ class SweepResult:
 
     ``noise_db`` is the simulated RSSI noise the cells were run
     at, so a quoted tally carries its assumption.
+
+    Validated at construction (v0.160.0): ``cells`` a list of
+    ``SweepCell``\\ s and ``noise_db`` a finite, non-negative
+    number normalised to float, the whole input's types checked
+    before the noise range. An empty cell list still constructs
+    — ``run_drift_sweep`` builds the result and appends each
+    cell as it finishes — as do duplicate (scenario, loops)
+    cells, which a sweep asked for twice produces; ``cells``
+    is copied, so later mutation of the caller's list does not
+    rewrite the result.
     """
 
     cells: list[SweepCell] = field(default_factory=list)
     noise_db: float = NOISE_DB
+
+    def __post_init__(self) -> None:
+        # Whole input first: the cells' types and the noise's
+        # finiteness before the noise range, so a non-cell
+        # beside a negative noise names the cell.
+        if not isinstance(self.cells, (list, tuple)):
+            raise ValueError(
+                "sweep result cells must be a list of "
+                f"SweepCell: got {self.cells!r}")
+        for cell in self.cells:
+            if not isinstance(cell, SweepCell):
+                raise ValueError(
+                    "sweep result cells must hold SweepCell "
+                    f"values: got {cell!r}")
+        noise_db = _finite_float(self.noise_db,
+                                 "sweep result noise_db")
+        if noise_db < 0.0:
+            raise ValueError(
+                "sweep result noise_db must not be negative: "
+                f"got {self.noise_db!r}")
+        self.cells = list(self.cells)
+        self.noise_db = noise_db
 
     def cell(self, scenario: str, loops: int) -> SweepCell:
         """The cell for one scenario on one loop count."""

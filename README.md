@@ -987,6 +987,33 @@ cross-gated: a median or p90 anywhere inside the
 per-device range, rather than the exact pooled quantile,
 still constructs as before.
 
+The `WalkResult`, `SweepCell` and `SweepResult`
+constructors got the same audit in v0.160.0:
+`MultiDeviceTrackReport` was audited in v0.159.0, but the
+sweep harness's own result types validated nothing, so a
+walk result with zero loops, an unknown scenario, verdicts
+missing the target beacon (so `verdict_d` KeyErrored) or
+naming a bogus verdict, an alarming set naming a beacon
+outside the ward and negative restarts all constructed; a
+sweep cell with no seeds, verdict tallies that did not sum
+to its seeds, alarms beyond the seed count, a fake sag on
+the target beacon itself and a nan restart median all
+constructed; and a sweep result holding non-cells at a
+negative or nan noise constructed, with every container
+aliased to the caller's. They now validate the whole input
+first and raise `ValueError` — every field's type and
+finiteness before any membership, range or tally relation,
+so the error names the field that is actually bad — to the
+standard `run_walk` and `run_drift_sweep` themselves emit:
+exactly the ward's four beacons with known verdicts, a
+filled cell's tally summing to its seed count, fake sags
+only on the other beacons, and a finite non-negative noise;
+containers are copied and numbers normalise to float.
+Loose shapes still construct: a cell with the default
+empty tallies, an empty sweep result awaiting its cells,
+duplicate cells, seeds in any order and an alarming beacon
+read healthy.
+
 Use it as a library:
 
 ```python
