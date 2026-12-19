@@ -36,7 +36,7 @@ from .fingerprint import grid_points
 from .placement import (LayoutScore, _check_beacons, _check_count,
                         _check_positive, _check_room, _check_sigma,
                         score_layout)
-from .rssi import _check_finite_number
+from .rssi import _check_finite_number, _finite_float
 
 _STATUSES = ("ok", "thin", "cannot_triangulate")
 
@@ -62,6 +62,9 @@ class FloorLayoutVerdict:
     ``None`` when the floor cannot triangulate and so has no
     score. ``warnings`` are the plain-language reasons behind
     the status, empty when the floor is ``ok``.
+
+    Validated at construction (v0.134.0); re-audited in
+    v0.166.0 — whole input first (see ``__post_init__``).
     """
 
     floor: int
@@ -80,12 +83,23 @@ class FloorLayoutVerdict:
         # status alone. ``ok`` also means no degenerate test
         # point: validate_floor_layouts warns (and calls the
         # floor thin) whenever one is undefined.
+        # Re-audited in v0.166.0, following the Beacon audit
+        # (v0.165.0): every field's type is checked before the
+        # beacon count's range, the status membership, a
+        # warning's blankness or the status relations, so the
+        # error names the field that is actually bad (zero
+        # beacons beside a string warnings names the warnings;
+        # a bogus status beside a non-score names the score).
         if (not isinstance(self.floor, int)
                 or isinstance(self.floor, bool)):
             raise ValueError(
                 f"floor must be an int: got {self.floor!r}")
-        _check_count(self.n_beacons, "n_beacons", 1)
-        if self.status not in _STATUSES:
+        if (not isinstance(self.n_beacons, int)
+                or isinstance(self.n_beacons, bool)):
+            raise ValueError(
+                f"n_beacons must be an int of at least 1: "
+                f"got {self.n_beacons!r}")
+        if not isinstance(self.status, str):
             raise ValueError(
                 f"layout status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
@@ -93,8 +107,18 @@ class FloorLayoutVerdict:
                 self.score, LayoutScore):
             raise ValueError(f"not a LayoutScore: {self.score!r}")
         if not isinstance(self.warnings, (list, tuple)) or any(
-                not isinstance(w, str) or not w.strip()
-                for w in self.warnings):
+                not isinstance(w, str) for w in self.warnings):
+            raise ValueError(
+                f"warnings must be non-empty strings: "
+                f"got {self.warnings!r}")
+        # Then the count range, membership, blankness and the
+        # status relations.
+        _check_count(self.n_beacons, "n_beacons", 1)
+        if self.status not in _STATUSES:
+            raise ValueError(
+                f"layout status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        if any(not w.strip() for w in self.warnings):
             raise ValueError(
                 f"warnings must be non-empty strings: "
                 f"got {self.warnings!r}")
@@ -132,6 +156,10 @@ class LayoutValidation:
     ``sigma_rssi_db`` is the assumed RSSI noise the scores were
     quoted at, carried so a verdict keeps its assumption — the
     same layout validates ``ok`` at 2 dB and ``thin`` at 4 dB.
+
+    Validated at construction (v0.134.0); re-audited in
+    v0.166.0 — whole input first, sigma normalises to float
+    (see ``__post_init__``).
     """
 
     verdicts: tuple[FloorLayoutVerdict, ...]
@@ -143,8 +171,18 @@ class LayoutValidation:
         # floor — an empty validation used to read ``ok`` (all()
         # of nothing) and a duplicated floor carried two
         # verdicts by_floor could only ever return the first of.
-        if (not isinstance(self.verdicts, (list, tuple))
-                or not self.verdicts):
+        # Re-audited in v0.166.0, following the Beacon audit
+        # (v0.165.0): every field's type and finiteness is
+        # checked before the verdict count, the floor order or
+        # the sigma's positivity, so the error names the field
+        # that is actually bad (no verdicts beside a nan sigma
+        # names the sigma; a duplicated floor beside a string
+        # sigma names the sigma), and the sigma normalises to
+        # float instead of an int riding in where
+        # validate_floor_layouts' default is a float. A sigma
+        # too large to convert (10**400) is a ValueError via
+        # _finite_float.
+        if not isinstance(self.verdicts, (list, tuple)):
             raise ValueError(
                 f"layout validation needs at least one verdict: "
                 f"got {self.verdicts!r}")
@@ -154,12 +192,22 @@ class LayoutValidation:
                 raise ValueError(
                     f"not a FloorLayoutVerdict: {verdict!r}")
             floors.append(verdict.floor)
+        sigma = _finite_float(self.sigma_rssi_db, "sigma_rssi_db")
+        # Then the count, the floor order and positivity.
+        if not self.verdicts:
+            raise ValueError(
+                f"layout validation needs at least one verdict: "
+                f"got {self.verdicts!r}")
         if floors != sorted(floors) or len(set(floors)) != len(floors):
             raise ValueError(
                 f"verdicts must be one per floor, in floor "
                 f"order: got floors {floors}")
+        if sigma <= 0.0:
+            raise ValueError(
+                "sigma_rssi_db must be positive and finite: "
+                f"got {self.sigma_rssi_db!r}")
         object.__setattr__(self, "verdicts", tuple(self.verdicts))
-        _check_sigma(self.sigma_rssi_db)
+        object.__setattr__(self, "sigma_rssi_db", sigma)
 
     @property
     def ok(self) -> bool:

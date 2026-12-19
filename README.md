@@ -1116,6 +1116,27 @@ and normalises numbers to float. Loose shapes still
 construct: a whitespace id, negative coordinates, a
 basement (negative) floor, and a tiny positive exponent.
 
+The `FloorLayoutVerdict` and `LayoutValidation`
+constructors got the same audit in v0.166.0: both were
+validated in v0.134.0, but the whole input was not checked
+first — zero beacons beside a string warnings named the
+count's range, a bogus status beside a non-score named the
+status membership, no verdicts beside a nan sigma named
+the empty verdicts, and a duplicated floor beside a string
+sigma named the floor order, rather than the field that is
+actually bad — and the sigma did not normalise, so a
+hand-built `LayoutValidation(verdicts, sigma_rssi_db=2)`
+carried an int where `validate_floor_layouts`' default is
+a float. They now validate the whole input first and raise
+`ValueError` — every field's type and finiteness before
+the count ranges, status membership, warning blankness,
+floor order or sigma positivity, a sigma too large to
+convert (`10**400`) included — and normalise the sigma to
+float. Loose shapes still construct: a basement
+(negative) floor, a `cannot_triangulate` verdict with
+three or more beacons (collinear), list warnings and
+verdicts, and a tiny positive sigma.
+
 Use it as a library:
 
 ```python
