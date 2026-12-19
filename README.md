@@ -962,6 +962,31 @@ cross-gated: a mean above p90 on a skewed walk or below
 the median, and a floor accuracy that is not a whole
 share of the located steps, still construct as before.
 
+The `MultiDeviceTrackReport` constructor got the same
+audit in v0.159.0: `TrackReport` was audited in v0.158.0,
+but the report that pools one per device validated nothing
+itself, so an empty `by_device`, a blank device id, a
+non-report value or overall, and an overall that was no
+pool of its devices at all — steps that did not sum, a
+mean that was not the located-weighted mean, a median or
+p90 outside every device's, a worst step no device walked,
+a floor accuracy set when a device had none — all
+constructed, and the frozen report aliased the caller's
+dict. It now validates the whole input first and raises
+`ValueError` — every field's type before any emptiness or
+consistency, so the error names the field that is actually
+bad — to the standard the scorer itself emits: a non-empty
+dict of non-empty device ids to reports, overall steps and
+located steps the per-device sums, its mean the
+located-weighted mean, its median and p90 within the
+per-device range, its worst step the worst device's, and
+its floor accuracy set exactly when every device's is, as
+their located-weighted share; `by_device` is copied.
+Beyond those pooled relations the figures are not
+cross-gated: a median or p90 anywhere inside the
+per-device range, rather than the exact pooled quantile,
+still constructs as before.
+
 Use it as a library:
 
 ```python

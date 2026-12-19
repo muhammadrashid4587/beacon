@@ -1898,10 +1898,132 @@ class MultiDeviceTrackReport:
     ``overall.floor_accuracy`` is only set when every device's
     truth carries floors; a device whose truth has no floors
     still gets its own report, with ``floor_accuracy`` None.
+
+    Validated at construction (v0.159.0), following the
+    ``TrackReport`` (v0.158.0) audit: ``by_device`` a non-empty
+    dict of non-empty string device ids to ``TrackReport``\\ s
+    and ``overall`` a ``TrackReport``, agreeing as the pooled
+    report the scorer builds — overall steps and located steps
+    are the per-device sums, its mean is the located-weighted
+    mean of the per-device means, its median and 90th
+    percentile lie within the per-device medians and 90th
+    percentiles (a pooled quantile cannot sit outside every
+    device's), its worst step is the worst device's, and its
+    floor accuracy is set exactly when every device's is, as
+    their located-weighted share. The whole input's types are
+    checked before any emptiness or consistency, so the error
+    names the field that is actually bad, and ``by_device`` is
+    copied, so later mutation of the caller's dict does not
+    rewrite the frozen report. Beyond those pooled relations
+    the figures are not cross-gated: a median or 90th
+    percentile anywhere inside the per-device range, rather
+    than the exact pooled quantile, still constructs.
     """
 
     by_device: dict[str, TrackReport]
     overall: TrackReport
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type before any
+        # emptiness or consistency, so a string overall beside
+        # an empty by_device names the overall.
+        if not isinstance(self.by_device, dict):
+            raise ValueError(
+                "multi-device track report by_device must be a "
+                "non-empty dict of device id to TrackReport: "
+                f"got {self.by_device!r}")
+        for device_id, report in self.by_device.items():
+            if not isinstance(device_id, str) or not device_id:
+                raise ValueError(
+                    "multi-device track report by_device keys "
+                    "must be non-empty string device ids: "
+                    f"got {device_id!r}")
+            if not isinstance(report, TrackReport):
+                raise ValueError(
+                    "multi-device track report by_device"
+                    f"[{device_id!r}] must be a TrackReport: "
+                    f"got {report!r}")
+        if not isinstance(self.overall, TrackReport):
+            raise ValueError(
+                "multi-device track report overall must be a "
+                f"TrackReport: got {self.overall!r}")
+        # Then emptiness and the pooled relations.
+        if not self.by_device:
+            raise ValueError(
+                "multi-device track report by_device must be a "
+                "non-empty dict of device id to TrackReport: "
+                f"got {self.by_device!r}")
+        reports = list(self.by_device.values())
+        overall = self.overall
+        for field in ("steps", "located"):
+            total = sum(getattr(report, field)
+                        for report in reports)
+            if getattr(overall, field) != total:
+                raise ValueError(
+                    f"multi-device track report overall {field} "
+                    f"({getattr(overall, field)!r}) is not the "
+                    f"sum over by_device ({total!r})")
+        # The located-weighted mean, scaled by the worst
+        # device mean so huge errors cannot overflow the sum.
+        scale = max(report.mean_error_m for report in reports)
+        if scale > 0.0:
+            mean = scale * math.fsum(
+                (report.mean_error_m / scale)
+                * (report.located / overall.located)
+                for report in reports)
+        else:
+            mean = 0.0
+        if not math.isclose(overall.mean_error_m, mean,
+                            rel_tol=1e-9, abs_tol=1e-12):
+            raise ValueError(
+                "multi-device track report overall "
+                f"mean_error_m ({overall.mean_error_m!r}) is "
+                "not the located-weighted mean over by_device "
+                f"({mean!r})")
+        for field in ("median_error_m", "p90_error_m"):
+            low = min(getattr(report, field)
+                      for report in reports)
+            high = max(getattr(report, field)
+                       for report in reports)
+            if not low <= getattr(overall, field) <= high:
+                raise ValueError(
+                    "multi-device track report overall "
+                    f"{field} ({getattr(overall, field)!r}) "
+                    "lies outside the by_device range "
+                    f"[{low!r}, {high!r}]")
+        worst = max(report.max_error_m for report in reports)
+        if overall.max_error_m != worst:
+            raise ValueError(
+                "multi-device track report overall "
+                f"max_error_m ({overall.max_error_m!r}) is not "
+                f"the worst by_device max_error_m ({worst!r})")
+        if any(report.floor_accuracy is None
+               for report in reports):
+            if overall.floor_accuracy is not None:
+                raise ValueError(
+                    "multi-device track report overall "
+                    "floor_accuracy must be None when a "
+                    "by_device report has none: "
+                    f"got {overall.floor_accuracy!r}")
+        elif overall.floor_accuracy is None:
+            raise ValueError(
+                "multi-device track report overall "
+                "floor_accuracy must be set when every "
+                "by_device report has one: got None")
+        else:
+            share = math.fsum(
+                report.floor_accuracy * report.located
+                for report in reports) / overall.located
+            if not math.isclose(overall.floor_accuracy, share,
+                                rel_tol=1e-9, abs_tol=1e-12):
+                raise ValueError(
+                    "multi-device track report overall "
+                    "floor_accuracy "
+                    f"({overall.floor_accuracy!r}) is not the "
+                    "located-weighted share over by_device "
+                    f"({share!r})")
+        object.__setattr__(self, "by_device",
+                           dict(self.by_device))
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for dashboards and regression logs."""
