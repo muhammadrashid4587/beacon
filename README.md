@@ -1099,6 +1099,23 @@ carrying their own calibration or floor (`score_layout`
 reads each beacon's exponent, and the advice is a 2D
 layout).
 
+The `Beacon` constructor got the same audit in v0.165.0:
+it was validated in v0.131.0, but the whole input was not
+checked first — an empty id beside a nan x named the id,
+and a negative exponent beside a string floor named the
+exponent's sign, rather than the field that is actually
+bad — numbers did not normalise, so a hand-built
+`Beacon("A", 0, 0)` carried ints where the survey/map
+loaders emit floats, and a coordinate or calibration
+constant too large to convert (`10**400`) crashed the
+constructor with `OverflowError` instead of raising
+`ValueError`. It now validates the whole input first and
+raises `ValueError` — every field's type and finiteness
+before the id's emptiness or the exponent's positivity —
+and normalises numbers to float. Loose shapes still
+construct: a whitespace id, negative coordinates, a
+basement (negative) floor, and a tiny positive exponent.
+
 Use it as a library:
 
 ```python
