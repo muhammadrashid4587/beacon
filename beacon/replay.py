@@ -82,7 +82,7 @@ from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
 from .beacon import Beacon
-from .deployment import _check_hours
+from .deployment import _check_hours, _hours_float
 from .fingerprint import grid_points
 from .map_overlay import (
     BEACON_COLOUR,
@@ -259,6 +259,9 @@ class ForecastCheck:
     against). ``first_alarm_frame`` is the first later frame
     the beacon alarmed on, or ``None``; ``first_active_frame``
     is the first frame the forecast was active on.
+
+    Re-audited in v0.170.0 — whole input first, the hours
+    normalise to float (see ``__post_init__``).
     """
 
     beacon: str
@@ -275,7 +278,48 @@ class ForecastCheck:
         # itself — no nan hours, no alarm frame for a forecast
         # that was never observed, no confirmed forecast whose
         # milestone is never.
-        if not isinstance(self.beacon, str) or not self.beacon:
+        # Re-audited in v0.170.0, following the
+        # FingerprintMap/MultiFloorFingerprintMap audit
+        # (v0.169.0): every field's type (and the hours'
+        # finiteness, a huge int included) is checked before
+        # the beacon's emptiness, any membership, the hours'
+        # sign, the frame minimums or any relation, so the
+        # error names the field that is actually bad (an empty
+        # beacon beside nan hours names the hours; a bogus
+        # milestone beside a non-string status names the
+        # status; a negative active frame beside a string
+        # alarm frame names the alarm frame), and the hours
+        # normalise to float instead of an int riding in where
+        # _forecast_check emits the row's float.
+        if not isinstance(self.beacon, str):
+            raise ValueError(
+                f"beacon must be a non-empty string: "
+                f"got {self.beacon!r}")
+        if not isinstance(self.milestone, str):
+            raise ValueError(
+                f"milestone must be one of {_MILESTONES}: "
+                f"got {self.milestone!r}")
+        hours = _hours_float(self.hours, "hours")
+        if not isinstance(self.status, str):
+            raise ValueError(
+                f"status must be one of {_FORECAST_STATUSES}: "
+                f"got {self.status!r}")
+        if not isinstance(self.outcome, str):
+            raise ValueError(
+                f"outcome must be one of {_FORECAST_OUTCOMES}: "
+                f"got {self.outcome!r}")
+        for label, frame in (
+                ("first_active_frame", self.first_active_frame),
+                ("first_alarm_frame", self.first_alarm_frame)):
+            if frame is None and label == "first_alarm_frame":
+                continue
+            if not isinstance(frame, int) \
+                    or isinstance(frame, bool):
+                raise ValueError(
+                    f"{label} must be an int of at least 0: "
+                    f"got {frame!r}")
+        # Then the emptiness, membership, signs and relations.
+        if not self.beacon:
             raise ValueError(
                 f"beacon must be a non-empty string: "
                 f"got {self.beacon!r}")
@@ -283,8 +327,11 @@ class ForecastCheck:
             raise ValueError(
                 f"milestone must be one of {_MILESTONES}: "
                 f"got {self.milestone!r}")
-        _check_hours(self.hours, "hours")
-        if (self.milestone == "never") != math.isinf(self.hours):
+        if hours < 0:
+            raise ValueError(
+                "hours must be hours from now, 0 or more, or "
+                f"inf for never: got {self.hours!r}")
+        if (self.milestone == "never") != math.isinf(hours):
             raise ValueError(
                 f"milestone {self.milestone!r} disagrees with "
                 f"hours {self.hours!r} (never is inf hours, a "
@@ -319,10 +366,11 @@ class ForecastCheck:
             raise ValueError(
                 f"outcome {self.outcome!r} rests on a later "
                 f"alarm, so first_alarm_frame cannot be None")
-        if self.outcome == "confirmed" and math.isinf(self.hours):
+        if self.outcome == "confirmed" and math.isinf(hours):
             raise ValueError(
                 "a never milestone cannot be confirmed: no "
                 "alarm arrives at or after inf hours")
+        object.__setattr__(self, "hours", hours)
 
 
 def drift_verdict_colour(verdict: str | None) -> str:

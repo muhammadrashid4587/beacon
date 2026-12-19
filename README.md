@@ -1199,6 +1199,27 @@ overlap, each floor map's ids re-checked — and
 shapes still construct: a whitespace id, tuple ids, a
 single floor, and a negative floor.
 
+The `BatteryModel` and `ForecastCheck` constructors got the
+same audit in v0.170.0: `BatteryModel` was validated in
+v0.132.0 and `ForecastCheck` in v0.136.0, but a battery field
+too large to convert (`10**400`) crashed with `OverflowError`
+instead of raising `ValueError`, `ForecastCheck` did not
+check the whole input first — an empty beacon beside nan
+hours named the beacon, a bogus milestone beside a non-string
+status named the milestone, a never/finite disagreement
+beside a non-string outcome named the disagreement, and a
+negative active frame beside a string alarm frame named the
+active frame's sign, rather than the field that is actually
+bad — and neither constructor normalised its numbers, so a
+hand-built model or check carried ints where the defaults and
+`_forecast_check` emit floats. They now validate the whole
+input first and raise `ValueError` — every field's type and
+finiteness before emptiness, membership, signs, ranges or
+relations, a huge int included — and normalise the numbers
+to float. Loose shapes still construct: a zero-drain model
+with a zero cutoff, a whitespace beacon id, a never forecast
+contradicted by an early alarm, and a pending check.
+
 Use it as a library:
 
 ```python

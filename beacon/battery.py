@@ -65,6 +65,10 @@ class BatteryModel:
     whether the beacon has gone quiet. ``apply`` does all of it
     to one reading: it returns None when the beacon is dark, and
     the degraded RSSI otherwise.
+
+    Re-audited in v0.170.0 — a huge-int field is a ValueError,
+    not OverflowError, and the numbers normalise to float (see
+    ``__post_init__``).
     """
 
     initial: float = 1.0
@@ -79,36 +83,45 @@ class BatteryModel:
         # silently meant a full/empty cell and a string field
         # crashed with TypeError in the comparisons below, while
         # the simulator took the model on trust.
+        # Re-audited in v0.170.0, following the
+        # FingerprintMap/MultiFloorFingerprintMap audit
+        # (v0.169.0): the type/finiteness pass already ran whole
+        # before any range, but it called math.isfinite directly,
+        # so a field too large to convert (10**400) crashed with
+        # OverflowError instead of raising ValueError, and the
+        # numbers did not normalise, so a hand-built model
+        # carried ints where the defaults (and every caller
+        # passing floats) carry floats. _finite_float rejects
+        # the huge int as a ValueError and returns a float.
+        values = {}
         for label, value in (
                 ("initial", self.initial),
                 ("drain_rate_per_hour", self.drain_rate_per_hour),
                 ("cutoff", self.cutoff),
                 ("max_rssi_loss_db", self.max_rssi_loss_db),
                 ("max_extra_noise_db", self.max_extra_noise_db)):
-            if (not isinstance(value, (int, float))
-                    or isinstance(value, bool)
-                    or not math.isfinite(value)):
-                raise ValueError(
-                    f"{label} must be a finite number: "
-                    f"got {value!r}")
-        if not 0.0 < self.initial <= 1.0:
+            values[label] = _finite_float(value, label)
+        # Then the ranges and the cutoff/initial relation.
+        if not 0.0 < values["initial"] <= 1.0:
             raise ValueError(
-                f"initial must be in (0, 1]: got {self.initial}")
-        if self.drain_rate_per_hour < 0:
+                f"initial must be in (0, 1]: got {self.initial!r}")
+        if values["drain_rate_per_hour"] < 0:
             raise ValueError(
                 "drain_rate_per_hour must be finite and not "
-                f"negative: got {self.drain_rate_per_hour}")
-        if not 0.0 <= self.cutoff < self.initial:
+                f"negative: got {self.drain_rate_per_hour!r}")
+        if not 0.0 <= values["cutoff"] < values["initial"]:
             raise ValueError(
-                f"cutoff must be in [0, initial): got {self.cutoff}")
-        if self.max_rssi_loss_db < 0:
+                f"cutoff must be in [0, initial): got {self.cutoff!r}")
+        if values["max_rssi_loss_db"] < 0:
             raise ValueError(
                 "max_rssi_loss_db must be finite and not "
-                f"negative: got {self.max_rssi_loss_db}")
-        if self.max_extra_noise_db < 0:
+                f"negative: got {self.max_rssi_loss_db!r}")
+        if values["max_extra_noise_db"] < 0:
             raise ValueError(
                 "max_extra_noise_db must be finite and not "
-                f"negative: got {self.max_extra_noise_db}")
+                f"negative: got {self.max_extra_noise_db!r}")
+        for label, value in values.items():
+            object.__setattr__(self, label, value)
 
     def level_at(self, elapsed_s: float) -> float:
         """Remaining charge after ``elapsed_s`` seconds, 0 to 1.
