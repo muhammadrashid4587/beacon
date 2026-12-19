@@ -130,12 +130,16 @@ class ConstructorRewalkTest(unittest.TestCase):
                           ("D",), (None,),
                           (_prior(), _prior()),
                           (_prior(beacon_id="Z"),),
-                          (_prior(floor=1),),
-                          (_prior(floor=True),)):
+                          (_prior(floor=1),)):
             with self.subTest(rewalk_of=rewalk_of):
                 with self.assertRaises(ValueError):
                     LiveTracker(_engine(), drift_monitor=monitor,
                                 rewalk_of=rewalk_of)
+        # A bool floor never reaches the tracker: the
+        # DriftClassification constructor itself rejects it
+        # since v0.156.0.
+        with self.assertRaisesRegex(ValueError, "floor"):
+            _prior(floor=True)
         with self.assertRaises(ValueError):
             LiveTracker(_engine(), rewalk_of=(_prior(),))
 

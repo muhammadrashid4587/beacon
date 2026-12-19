@@ -1114,7 +1114,11 @@ def _correlation(xs: list[float], ys: list[float]) -> float:
                     * sum((y - my) ** 2 for y in ys))
     if den == 0:
         return 0.0
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+    # Clamped: a perfectly correlated series can round to
+    # 1.0000000000000002, outside the [-1, 1] a correlation
+    # lives in (and the range DriftClassification enforces).
+    return max(-1.0, min(1.0, sum(
+        (x - mx) * (y - my) for x, y in zip(xs, ys)) / den))
 
 
 def _level_drop(entries: list[tuple[int, float, float, int, float]]
@@ -1696,6 +1700,27 @@ class DriftClassification:
     on (None when no peer was heard on the floor, so there is
     no floor to exceed); ``samples`` is the window size;
     ``reason`` says in words why this verdict was reached.
+
+    Validated at construction (v0.156.0), to the same field
+    standard ``confirm_battery_sag`` (v0.144.0) and the
+    export/load audit (v0.137.0) already enforced on a
+    classification after the fact: a non-empty id and reason,
+    an int floor (a basement is a floor), a known verdict,
+    finite evidence numbers normalised to float — spreads,
+    standard errors, the window span and the peer excess not
+    negative, correlations in [-1, 1] — counts of at least 0
+    (a zero-sample unheard verdict is real), optional evidence
+    either None or held to the same standard, and a battery
+    report sequence span that does not run backwards. The
+    whole input's types are checked before any emptiness,
+    membership or range, so the error names the field that is
+    actually bad. Consistency between fields is deliberately
+    not gated beyond the sequence span: a hand-built or
+    older-export classification may carry a revisit delta
+    with few pairs, telemetry without a report count, or a
+    long history shorter than the window, and the monitor's
+    own shapes are the loose kind the re-walk confirmation
+    already accepts.
     """
 
     id: str
@@ -1726,6 +1751,107 @@ class DriftClassification:
     battery_report_last_seq: int | None = None
     residual_distance_correlation: float | None = None
     peer_excess_spread_db: float | None = None
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type and finiteness
+        # before any emptiness, verdict membership or range, so
+        # a nan peer excess beside an empty id names the excess.
+        for field in ("id", "verdict", "reason"):
+            value = getattr(self, field)
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"drift classification {field} must be a "
+                    f"non-empty string: got {value!r}")
+        if (not isinstance(self.floor, int)
+                or isinstance(self.floor, bool)):
+            raise ValueError(
+                "drift classification floor must be an int: "
+                f"got {self.floor!r}")
+        numbers = {}
+        for field in ("mean_residual_db", "residual_std_db",
+                      "time_slope_db_per_step",
+                      "time_correlation"):
+            numbers[field] = _finite_float(
+                getattr(self, field), field)
+        for field in ("revisit_pairs", "samples"):
+            value = getattr(self, field)
+            if (not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"drift classification {field} must be an "
+                    f"int of at least 0: got {value!r}")
+        for field in ("revisit_delta_db", "level_drop_db",
+                      "level_drop_se_db", "late_decline_db",
+                      "spread_growth_db",
+                      "early_revisit_delta_db",
+                      "mid_first_spread_growth_db",
+                      "first_third_spread_db",
+                      "acceleration_db_per_step", "window_span_m",
+                      "detrended_residual_std_db",
+                      "battery_telemetry_loss_db",
+                      "residual_distance_correlation",
+                      "peer_excess_spread_db"):
+            value = getattr(self, field)
+            if value is not None:
+                numbers[field] = _finite_float(value, field)
+        for field in ("long_history_readings",
+                      "battery_report_count",
+                      "battery_report_first_seq",
+                      "battery_report_last_seq"):
+            value = getattr(self, field)
+            if value is not None and (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"drift classification {field} must be an "
+                    f"int of at least 0: got {value!r}")
+        # Then emptiness, membership and ranges.
+        for field in ("id", "reason"):
+            if not getattr(self, field):
+                raise ValueError(
+                    f"drift classification {field} must be a "
+                    f"non-empty string: "
+                    f"got {getattr(self, field)!r}")
+        if self.verdict not in VERDICTS:
+            raise ValueError(
+                "drift classification verdict must be one of "
+                f"{VERDICTS}: got {self.verdict!r}")
+        for field in ("residual_std_db", "level_drop_se_db",
+                      "first_third_spread_db", "window_span_m",
+                      "detrended_residual_std_db",
+                      "peer_excess_spread_db"):
+            if field in numbers and numbers[field] < 0:
+                raise ValueError(
+                    f"{field} must not be negative: "
+                    f"got {getattr(self, field)!r}")
+        for field in ("time_correlation",
+                      "residual_distance_correlation"):
+            if field in numbers and not (
+                    -1.0 <= numbers[field] <= 1.0):
+                raise ValueError(
+                    f"{field} must be in [-1.0, 1.0]: "
+                    f"got {getattr(self, field)!r}")
+        for field in ("revisit_pairs", "samples",
+                      "long_history_readings",
+                      "battery_report_count",
+                      "battery_report_first_seq",
+                      "battery_report_last_seq"):
+            value = getattr(self, field)
+            if value is not None and value < 0:
+                raise ValueError(
+                    f"drift classification {field} must be an "
+                    f"int of at least 0: got {value!r}")
+        if (self.battery_report_first_seq is not None
+                and self.battery_report_last_seq is not None
+                and self.battery_report_last_seq
+                < self.battery_report_first_seq):
+            raise ValueError(
+                "drift classification battery_report_last_seq "
+                f"({self.battery_report_last_seq!r}) is before "
+                "battery_report_first_seq "
+                f"({self.battery_report_first_seq!r})")
+        for field, value in numbers.items():
+            object.__setattr__(self, field, value)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output, the exported

@@ -894,6 +894,29 @@ a drift alarm's residual is not gated on size, because
 `DriftMonitor.status` reports it inside the alarm threshold
 too.
 
+The `DriftClassification` constructor got the same audit in
+v0.156.0: `confirm_battery_sag` (v0.144.0) and the
+export/load audit (v0.137.0) already enforced a field
+standard on a classification after the fact, but the
+constructor itself validated nothing, so an empty id, a
+bogus verdict, a nan mean over negative samples, a
+correlation of 2, a negative spread and a reversed
+battery-report sequence span all constructed, and only some
+of it was caught later, far from the mistake. It now
+validates the whole input first and raises `ValueError` —
+every field's type and finiteness before any emptiness,
+membership or range, so the error names the field that is
+actually bad — to that same standard, and numbers normalise
+to float. Consistency between fields is deliberately loose
+beyond the sequence span, matching the shapes the monitor
+and hand-built classifications pass: a zero-sample unheard
+verdict, a basement floor, `None` optional evidence, a
+revisit delta with few pairs and telemetry without a report
+count still construct as before. `_correlation` is clamped
+to [-1, 1] alongside, since a perfectly correlated series
+could round to 1.0000000000000002 and the monitor's own
+verdict would then fail its constructor.
+
 Use it as a library:
 
 ```python

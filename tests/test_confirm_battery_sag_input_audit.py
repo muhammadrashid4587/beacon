@@ -129,20 +129,21 @@ class ConfirmInputsTest(unittest.TestCase):
         # A bad re-walk cannot hide behind a non-sag first
         # verdict or missing telemetry, and a field the
         # outcome never reads is still checked; the error
-        # names the side and field that are actually bad.
+        # names the field that is actually bad (the constructor
+        # itself rejects it since v0.156.0, before confirm runs).
         with self.assertRaisesRegex(
-                ValueError, "rewalk battery_telemetry_loss_db"):
+                ValueError, "battery_telemetry_loss_db"):
             confirm_battery_sag(
                 classification(verdict="healthy"),
                 classification(
                     battery_telemetry_loss_db=math.nan))
         with self.assertRaisesRegex(
-                ValueError, "rewalk peer_excess_spread_db"):
+                ValueError, "peer_excess_spread_db"):
             confirm_battery_sag(
                 classification(),
                 classification(battery_telemetry_loss_db=None,
                                peer_excess_spread_db=math.nan))
-        with self.assertRaisesRegex(ValueError, "first samples"):
+        with self.assertRaisesRegex(ValueError, "samples"):
             confirm_battery_sag(
                 classification(samples=math.nan),
                 classification())
