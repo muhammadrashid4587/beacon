@@ -812,6 +812,25 @@ an overflowing distance in log space, so a flat or rising
 RSSI is unfittable at any magnitude and representable
 extremes fit.
 
+The `BatteryTelemetry` constructor got the same audit in
+v0.152.0: `Beacon` was audited in v0.131.0 and
+`BatteryModel` in v0.132.0, but this constructor was missed,
+so a nan noise or quantum passed its comparisons and crashed
+the first report converting nan to int, an inf quantum
+silently reported 0.0 for every level, a bool noise or
+quantum read as 1.0, a string crashed with `TypeError`, an
+int too large to convert crashed the report with
+`OverflowError`, and a bool level reported a full cell.
+Extreme finite parameters crashed too: a huge noise draw
+and a subnormal quantum both overflowed `round()` on an inf
+ratio. Every field is now validated whole first and raises
+`ValueError`, the level is checked before the rng is touched
+so a rejected report consumes no randomness, and the
+quantisation gives the clamped report the extreme
+parameters represent, while int parameters, banker's
+rounding at a half-quantum and a quantum above the whole
+range still behave as before.
+
 Use it as a library:
 
 ```python

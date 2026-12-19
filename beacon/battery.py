@@ -51,6 +51,8 @@ import math
 from dataclasses import dataclass
 import random
 
+from .rssi import _finite_float
+
 
 @dataclass(frozen=True)
 class BatteryModel:
@@ -188,26 +190,72 @@ class BatteryTelemetry:
     dropout: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.noise < 0:
+        # Every field a finite number first, whole, before any
+        # range check (v0.152.0, the BatteryTelemetry constructor
+        # audit; Beacon was audited in v0.131.0 and BatteryModel
+        # in v0.132.0, but this constructor was missed): a nan
+        # noise/quantum passed the comparisons below and crashed
+        # report() converting nan to int, an inf quantum silently
+        # reported 0.0 for every level, a bool noise/quantum read
+        # as 1.0, a string crashed with TypeError, and an int too
+        # large to convert crashed report() with OverflowError.
+        noise = _finite_float(self.noise, "noise")
+        quantum = _finite_float(self.quantum, "quantum")
+        dropout = _finite_float(self.dropout, "dropout")
+        if noise < 0:
             raise ValueError(
-                f"noise must not be negative: got {self.noise}")
-        if self.quantum <= 0:
+                f"noise must not be negative: got {self.noise!r}")
+        if quantum <= 0:
             raise ValueError(
-                f"quantum must be positive: got {self.quantum}")
-        if not 0.0 <= self.dropout < 1.0:
+                f"quantum must be positive: got {self.quantum!r}")
+        if not 0.0 <= dropout < 1.0:
             raise ValueError(
-                f"dropout must be in [0, 1): got {self.dropout}")
+                f"dropout must be in [0, 1): got {self.dropout!r}")
 
     def report(self, level: float,
                rng: random.Random) -> float | None:
-        """The reported level for a true ``level``, or None."""
+        """The reported level for a true ``level``, or None.
+
+        ``level`` is validated before the rng is touched
+        (v0.152.0), so a rejected report consumes no randomness:
+        a bool level used to report a full cell, and a string or
+        None crashed with TypeError. The quantisation no longer
+        overflows on extreme finite parameters either — a huge
+        noise draw or a subnormal quantum used to crash with
+        OverflowError converting an inf ratio to int; both now
+        give the clamped report they represent.
+        """
+        level = _finite_float(level, "level")
         if not 0.0 <= level <= 1.0:
             raise ValueError(
-                f"level must be in [0, 1]: got {level}")
+                f"level must be in [0, 1]: got {level!r}")
         if self.dropout and rng.random() < self.dropout:
             return None
         reported = level
         if self.noise:
-            reported += rng.gauss(0.0, self.noise)
-        reported = round(reported / self.quantum) * self.quantum
+            # A finite but huge noise can overflow the draw to
+            # +/-inf; its sign is all the clamp below needs.
+            reported += rng.gauss(0.0, float(self.noise))
+        if reported <= 0.0:
+            # Quantising a non-positive level can only give a
+            # non-positive multiple of the quantum, clamped to 0
+            # (and -inf must not reach round()).
+            return 0.0
+        if math.isinf(reported):
+            return 1.0
+        quantum = float(self.quantum)
+        ratio = reported / quantum
+        if math.isinf(ratio):
+            # The quantum is so far below the level that
+            # quantisation moves it by less than the quantum
+            # itself — below float resolution here — so the
+            # level, clamped, is the report.
+            return min(1.0, reported)
+        if ratio > 2.0 ** 53:
+            # Past 2**53 the ratio is already an integer float;
+            # round() would build a huge int whose product with
+            # the quantum overflows converting back, while the
+            # float product is the quantised level.
+            return min(1.0, max(0.0, ratio * quantum))
+        reported = round(ratio) * quantum
         return min(1.0, max(0.0, reported))
