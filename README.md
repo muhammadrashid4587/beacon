@@ -1014,6 +1014,25 @@ empty tallies, an empty sweep result awaiting its cells,
 duplicate cells, seeds in any order and an alarming beacon
 read healthy.
 
+The `BeaconHealth` and `CoverageCell` constructors got the
+same audit in v0.161.0: both were validated in earlier audits
+(v0.132.0 and v0.135.0), but a `"drifting"` verdict at exactly
+0.0 dB still constructed, although drifting means the mean
+residual crossed a positive threshold and no threshold does
+that at zero; the whole input was not checked first, so a
+bogus status beside a nan mean residual named the status
+rather than the field that is actually bad; and numbers did
+not normalise, so a hand-built verdict or cell carried ints
+where `assess_beacon_health` and `coverage_heatmap` emit
+floats. They now validate the whole input first and raise
+`ValueError` — every field's type and finiteness before
+membership, ranges, relations or positivity — reject the
+zero-mean drifting verdict, and normalise numbers to float.
+Loose shapes still construct: an `"ok"` verdict at a large
+mean and a `"drifting"` verdict at a small non-zero mean
+(surveys run with other thresholds), a dead verdict, and a
+degenerate `None`-axis cell.
+
 Use it as a library:
 
 ```python

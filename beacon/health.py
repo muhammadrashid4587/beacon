@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from .beacon import Beacon
 from .fingerprint import _check_beacons, _check_point
 from .rssi import MIN_DISTANCE_M, _check_finite_number, _check_rssi, \
-    distance_to_rssi
+    _finite_float, distance_to_rssi
 
 DEFAULT_DRIFT_THRESHOLD_DB = 5.0
 
@@ -71,6 +71,19 @@ class BeaconHealth:
     verdict, a ``"dead"`` entry could claim samples and a
     residual, and ``healthy_beacons`` then silently dropped (or
     kept) beacons on a report no survey could have produced.
+    Re-audited in v0.161.0, following the recent constructor
+    audits: the whole input's types and finiteness are checked
+    before status membership, ranges or the verdict relations,
+    so the error names the field that is actually bad (a bogus
+    status beside a nan mean residual names the residual); the
+    mean residual normalises to float; and a ``"drifting"``
+    verdict at exactly 0.0 dB no longer constructs — drifting
+    means ``abs(mean)`` crossed a positive threshold, which no
+    threshold does at zero. Beyond that the verdict is not
+    cross-gated against a threshold the constructor cannot
+    know: an ``"ok"`` verdict at a large mean (a survey run
+    with a larger threshold) and a ``"drifting"`` verdict at a
+    small non-zero mean (a smaller one) still construct.
     """
 
     id: str
@@ -80,10 +93,12 @@ class BeaconHealth:
     expected_samples: int
 
     def __post_init__(self):
+        # Whole input first: every field's type and finiteness
+        # before status membership, ranges or verdict relations.
         if not isinstance(self.id, str) or not self.id:
             raise ValueError(
                 f"beacon id must be a non-empty string: {self.id!r}")
-        if self.status not in _STATUSES:
+        if not isinstance(self.status, str):
             raise ValueError(
                 f"health status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
@@ -91,7 +106,23 @@ class BeaconHealth:
                              ("expected_samples",
                               self.expected_samples)):
             if (not isinstance(value, int)
-                    or isinstance(value, bool) or value < 0):
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"{label} must be a non-negative int: "
+                    f"got {value!r}")
+        mean_residual_db = None
+        if self.mean_residual_db is not None:
+            mean_residual_db = _finite_float(
+                self.mean_residual_db, "mean_residual_db")
+        # Then membership, ranges and the verdict relations.
+        if self.status not in _STATUSES:
+            raise ValueError(
+                f"health status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        for label, value in (("samples", self.samples),
+                             ("expected_samples",
+                              self.expected_samples)):
+            if value < 0:
                 raise ValueError(
                     f"{label} must be a non-negative int: "
                     f"got {value!r}")
@@ -115,8 +146,18 @@ class BeaconHealth:
                 raise ValueError(
                     f"a {self.status!r} beacon was heard on at "
                     "least one step: got samples=0")
-            _check_finite_number(self.mean_residual_db,
-                                 "mean_residual_db")
+            if mean_residual_db is None:
+                raise ValueError(
+                    "mean_residual_db must be a finite number: "
+                    "got None")
+            if (self.status == "drifting"
+                    and mean_residual_db == 0.0):
+                raise ValueError(
+                    "a 'drifting' beacon's mean residual crossed "
+                    "a positive drift threshold, so it cannot be "
+                    f"0.0 dB: got {self.mean_residual_db!r}")
+        object.__setattr__(self, "mean_residual_db",
+                           mean_residual_db)
 
 
 def _check_health_steps(steps, known_ids):

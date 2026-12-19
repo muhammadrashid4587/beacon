@@ -56,7 +56,7 @@ from .fingerprint import grid_points
 from .placement import (_check_beacons, _check_count, _check_positive,
                         _check_room, _check_sigma,
                         placement_uncertainty)
-from .rssi import _check_finite_number
+from .rssi import _check_finite_number, _finite_float
 
 # --- Coverage-heatmap / map-overlay input audit (v0.135.0) -------
 # Following the placement/layout audit (v0.134.0): the heatmap and
@@ -195,6 +195,17 @@ class CoverageCell:
     :func:`beacon.placement.placement_uncertainty`) — ``None``
     where the ellipse is undefined, a degenerate geometry the
     heatmap makes no claim about.
+
+    Validated at construction (v0.135.0): a nan position or a
+    nan/negative axis summarised and coloured as if it were
+    coverage. Re-audited in v0.161.0, following the recent
+    constructor audits: every field's finiteness is checked
+    before the axis's positivity, so the error names the field
+    that is actually bad, and the numbers normalise to float —
+    a hand-built ``CoverageCell(1, 2, 3)`` now carries the same
+    floats ``coverage_heatmap`` emits, instead of ints riding
+    into the summary and the overlay. A ``None`` axis (a
+    degenerate cell) still constructs, as before.
     """
 
     x: float
@@ -202,13 +213,21 @@ class CoverageCell:
     semi_major: float | None
 
     def __post_init__(self):
-        # Validated at construction (v0.135.0): a nan position or
-        # a nan/negative axis summarised and coloured as if it
-        # were coverage.
-        _check_finite_number(self.x, "cell x")
-        _check_finite_number(self.y, "cell y")
+        # Whole input first: all three fields' finiteness
+        # before the semi-major axis's positivity.
+        x = _finite_float(self.x, "cell x")
+        y = _finite_float(self.y, "cell y")
+        semi_major = None
         if self.semi_major is not None:
-            _check_positive(self.semi_major, "semi_major")
+            semi_major = _finite_float(self.semi_major,
+                                       "semi_major")
+            if semi_major <= 0.0:
+                raise ValueError(
+                    f"semi_major must be positive: "
+                    f"got {self.semi_major!r}")
+        object.__setattr__(self, "x", x)
+        object.__setattr__(self, "y", y)
+        object.__setattr__(self, "semi_major", semi_major)
 
 
 @dataclass(frozen=True)
