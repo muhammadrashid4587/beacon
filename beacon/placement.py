@@ -42,7 +42,7 @@ from dataclasses import dataclass
 
 from .beacon import Beacon
 from .fingerprint import grid_points
-from .rssi import _check_finite_number
+from .rssi import _check_finite_number, _finite_float
 from .uncertainty import PositionUncertainty, estimate_uncertainty
 
 _OBJECTIVES = ("mean", "worst")
@@ -71,9 +71,15 @@ _OBJECTIVES = ("mean", "worst")
 
 def _check_sigma(sigma_rssi_db: float) -> None:
     if (not isinstance(sigma_rssi_db, (int, float))
-            or isinstance(sigma_rssi_db, bool)
-            or not math.isfinite(sigma_rssi_db)
-            or sigma_rssi_db <= 0):
+            or isinstance(sigma_rssi_db, bool)):
+        raise ValueError(
+            "sigma_rssi_db must be positive and finite: "
+            f"got {sigma_rssi_db!r}")
+    try:
+        finite = math.isfinite(sigma_rssi_db)
+    except OverflowError:  # an int too large to convert
+        finite = False
+    if not finite or sigma_rssi_db <= 0:
         raise ValueError(
             "sigma_rssi_db must be positive and finite: "
             f"got {sigma_rssi_db!r}")
@@ -136,6 +142,10 @@ class LayoutScore:
     undefined — a point sitting exactly on a beacon, or a
     collinear geometry — which are left out of the mean and worst
     figures; ``n_points`` is the size of the test grid.
+
+    Validated at construction (v0.134.0); re-audited in
+    v0.164.0 — whole input first, numbers normalise to float
+    (see ``__post_init__``).
     """
 
     mean_semi_major: float
@@ -150,22 +160,48 @@ class LayoutScore:
         # more degenerate points than the grid holds, and the
         # placement ranking and layout validator then planned
         # from a score no layout could have produced.
-        _check_positive(self.mean_semi_major, "mean_semi_major")
-        _check_positive(self.worst_semi_major, "worst_semi_major")
-        if self.worst_semi_major < self.mean_semi_major:
-            raise ValueError(
-                f"worst_semi_major ({self.worst_semi_major!r}) "
-                f"cannot be below mean_semi_major "
-                f"({self.mean_semi_major!r})")
+        # Re-audited in v0.164.0, following the
+        # PlannerHeatmapSummary audit (v0.163.0): every field's
+        # type and finiteness is checked before positivity,
+        # count ranges or the score relations, so the error
+        # names the field that is actually bad (a negative mean
+        # beside a nan worst point names the point; a worst
+        # below the mean beside a string count names the
+        # count), and the numbers normalise to float, worst
+        # point included, instead of ints riding in where
+        # score_layout emits floats. A value too large to
+        # convert (10**400) is a ValueError via _finite_float.
+        mean = _finite_float(self.mean_semi_major,
+                             "mean_semi_major")
+        worst = _finite_float(self.worst_semi_major,
+                              "worst_semi_major")
         if (not isinstance(self.worst_point, (list, tuple))
                 or len(self.worst_point) != 2):
             raise ValueError(
                 f"worst_point must be an (x, y) pair: "
                 f"got {self.worst_point!r}")
-        _check_finite_number(self.worst_point[0], "worst_point x")
-        _check_finite_number(self.worst_point[1], "worst_point y")
-        object.__setattr__(
-            self, "worst_point", tuple(self.worst_point))
+        worst_point = (
+            _finite_float(self.worst_point[0], "worst_point x"),
+            _finite_float(self.worst_point[1], "worst_point y"))
+        for label, value in (("degenerate_points",
+                              self.degenerate_points),
+                             ("n_points", self.n_points)):
+            if (not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"{label} must be an int: got {value!r}")
+        # Then positivity, the relations and the count ranges.
+        for label, value in (("mean_semi_major", mean),
+                             ("worst_semi_major", worst)):
+            if value <= 0.0:
+                raise ValueError(
+                    f"{label} must be positive: "
+                    f"got {getattr(self, label)!r}")
+        if worst < mean:
+            raise ValueError(
+                f"worst_semi_major ({self.worst_semi_major!r}) "
+                f"cannot be below mean_semi_major "
+                f"({self.mean_semi_major!r})")
         _check_count(self.n_points, "n_points", 1)
         _check_count(self.degenerate_points, "degenerate_points", 0)
         if self.degenerate_points >= self.n_points:
@@ -175,11 +211,14 @@ class LayoutScore:
                 f"n_points ({self.n_points}): a layout with no "
                 f"defined point has no score")
         if (self.n_points - self.degenerate_points == 1
-                and self.mean_semi_major != self.worst_semi_major):
+                and mean != worst):
             raise ValueError(
                 "with one defined test point the mean is that "
                 "point's axis, so mean_semi_major must equal "
                 "worst_semi_major")
+        object.__setattr__(self, "mean_semi_major", mean)
+        object.__setattr__(self, "worst_semi_major", worst)
+        object.__setattr__(self, "worst_point", worst_point)
 
 
 @dataclass(frozen=True)
@@ -196,6 +235,10 @@ class PlacementAdvice:
     without re-deriving it from the score. ``sigma_rssi_db`` is
     the RSSI noise the score assumes: the ellipse scales linearly
     with it, so a score quoted without its noise is meaningless.
+
+    Validated at construction (v0.134.0); re-audited in
+    v0.164.0 — whole input first, numbers normalise to float
+    (see ``__post_init__``).
     """
 
     beacons: list[Beacon]
@@ -213,38 +256,88 @@ class PlacementAdvice:
         # the objective/refined/sigma the advice claims are the
         # ones it was picked under — ``refine="yes"`` used to
         # ride on the advice as its ``refined`` flag.
-        beacons = _check_beacons(
-            self.beacons, 3,
-            "placement advice needs at least 3 beacons")
-        _check_room(self.width, self.height)
-        spots = set()
-        for index, beacon in enumerate(beacons):
-            if beacon.id != f"P{index + 1}":
-                raise ValueError(
-                    f"advised beacons are P1..Pn in placement "
-                    f"order: beacon {index + 1} is {beacon.id!r}")
-            if not (0 <= beacon.x <= self.width
-                    and 0 <= beacon.y <= self.height):
-                raise ValueError(
-                    f"advised beacon {beacon.id!r} at "
-                    f"({beacon.x!r}, {beacon.y!r}) is outside the "
-                    f"{self.width!r} x {self.height!r} m room")
-            if beacon.position in spots:
-                raise ValueError(
-                    f"advised beacons share the spot "
-                    f"{beacon.position!r}")
-            spots.add(beacon.position)
-        object.__setattr__(self, "beacons", beacons)
+        # Re-audited in v0.164.0, following the
+        # PlannerHeatmapSummary audit (v0.163.0): every field's
+        # type and finiteness is checked before the beacon
+        # count, positivity, objective membership or the
+        # spot/room relations, so the error names the field
+        # that is actually bad (an outside-room beacon beside
+        # a non-score names the score; a bogus objective beside
+        # a nan sigma names the sigma; two beacons beside a nan
+        # width names the width), the numbers normalise to
+        # float instead of ints riding in where
+        # advise_placement emits floats, and a sigma too large
+        # to convert (10**400) is a ValueError, not the
+        # OverflowError _check_sigma's math.isfinite raised
+        # (that helper is fixed too, so the other surfaces
+        # sharing it raise ValueError as well).
+        if not isinstance(self.beacons, (list, tuple)):
+            raise ValueError(
+                f"beacons must be a list or tuple of Beacon: "
+                f"got {self.beacons!r}")
+        beacons = list(self.beacons)
+        for beacon in beacons:
+            if not isinstance(beacon, Beacon):
+                raise ValueError(f"not a Beacon: {beacon!r}")
         if not isinstance(self.score, LayoutScore):
             raise ValueError(f"not a LayoutScore: {self.score!r}")
-        if self.objective not in _OBJECTIVES:
+        width = _finite_float(self.width, "width")
+        height = _finite_float(self.height, "height")
+        if not isinstance(self.objective, str):
             raise ValueError(
                 f"objective must be 'mean' or 'worst', not "
                 f"{self.objective!r}")
         if not isinstance(self.refined, bool):
             raise ValueError(
                 f"refined must be a bool: got {self.refined!r}")
-        _check_sigma(self.sigma_rssi_db)
+        sigma = _finite_float(self.sigma_rssi_db, "sigma_rssi_db")
+        # Then the count, positivity, membership and the
+        # spot/room relations.
+        if len(beacons) < 3:
+            raise ValueError(
+                "placement advice needs at least 3 beacons")
+        seen = set()
+        for beacon in beacons:
+            if beacon.id in seen:
+                raise ValueError(
+                    f"duplicate beacon id {beacon.id!r}: one "
+                    f"beacon cannot count twice in a layout")
+            seen.add(beacon.id)
+        for label, value in (("width", width),
+                             ("height", height)):
+            if value <= 0.0:
+                raise ValueError(
+                    f"{label} must be positive: "
+                    f"got {getattr(self, label)!r}")
+        if sigma <= 0.0:
+            raise ValueError(
+                "sigma_rssi_db must be positive and finite: "
+                f"got {self.sigma_rssi_db!r}")
+        if self.objective not in _OBJECTIVES:
+            raise ValueError(
+                f"objective must be 'mean' or 'worst', not "
+                f"{self.objective!r}")
+        spots = set()
+        for index, beacon in enumerate(beacons):
+            if beacon.id != f"P{index + 1}":
+                raise ValueError(
+                    f"advised beacons are P1..Pn in placement "
+                    f"order: beacon {index + 1} is {beacon.id!r}")
+            if not (0 <= beacon.x <= width
+                    and 0 <= beacon.y <= height):
+                raise ValueError(
+                    f"advised beacon {beacon.id!r} at "
+                    f"({beacon.x!r}, {beacon.y!r}) is outside the "
+                    f"{width!r} x {height!r} m room")
+            if beacon.position in spots:
+                raise ValueError(
+                    f"advised beacons share the spot "
+                    f"{beacon.position!r}")
+            spots.add(beacon.position)
+        object.__setattr__(self, "beacons", beacons)
+        object.__setattr__(self, "width", width)
+        object.__setattr__(self, "height", height)
+        object.__setattr__(self, "sigma_rssi_db", sigma)
 
 
 def placement_uncertainty(beacons: list[Beacon], x: float, y: float,

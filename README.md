@@ -1072,6 +1072,33 @@ still construct: an all-stable summary, a degradation at 0
 hours, every milestone, and a whitespace earliest-beacon id
 (`Beacon` itself allows one).
 
+The `LayoutScore` and `PlacementAdvice` constructors got
+the same audit in v0.164.0: both were validated in
+v0.134.0, but the whole input was not checked first — a
+negative mean beside a nan worst point named the mean, a
+worst below the mean beside a string count named the
+relation, an outside-room beacon beside a non-score named
+the beacon, and a bogus objective beside a nan sigma
+named the objective, rather than the field that is
+actually bad — numbers did not normalise, so a hand-built
+score or advice carried ints where `score_layout` and
+`advise_placement` emit floats, and a sigma too large to
+convert (`10**400`) crashed `PlacementAdvice` with
+`OverflowError` instead of raising `ValueError` (the
+shared sigma check is fixed too, so the other surfaces
+using it raise `ValueError` as well). They now validate
+the whole input first and raise `ValueError` — every
+field's type and finiteness before positivity, count
+ranges, objective membership or the score/spot/room
+relations — and normalise numbers to float, the score's
+worst point included. Loose shapes still construct: a
+one-defined-point score whose mean equals its worst, a
+worst point at negative coordinates (a score carries no
+room), advice at the room's edges, and advised beacons
+carrying their own calibration or floor (`score_layout`
+reads each beacon's exponent, and the advice is a 2D
+layout).
+
 Use it as a library:
 
 ```python
