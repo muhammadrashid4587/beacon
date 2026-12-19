@@ -1728,6 +1728,25 @@ class TrackReport:
     median, 90th percentile, and worst step. ``floor_accuracy`` is
     the share of located steps whose floor was right, or None when
     the ground truth carries no floors.
+
+    Validated at construction (v0.158.0), following the
+    ``DriftClassification`` (v0.156.0) and
+    ``RewalkConfirmation`` (v0.157.0) audits: at least one step
+    and one located step (the scorer refuses a walk with
+    nothing located rather than reporting zeroes), no more
+    located than scored, finite numbers normalised to float —
+    coverage in (0, 1] and exactly ``located / steps``, the
+    error figures not negative with median no worse than the
+    90th percentile, neither worse than the worst step, and
+    the mean no worse than the worst step either — and a
+    floor accuracy of None or in [0, 1]. The whole input's
+    types and finiteness are checked before any range or
+    consistency, so the error names the field that is
+    actually bad. Beyond those definitional relations the
+    figures are not cross-gated: a mean above the 90th
+    percentile (a skewed walk) or below the median, and a
+    floor accuracy that is not a whole share of the located
+    steps, still construct as before.
     """
 
     steps: int
@@ -1738,6 +1757,70 @@ class TrackReport:
     p90_error_m: float
     max_error_m: float
     floor_accuracy: float | None
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type and finiteness
+        # before any range or consistency, so a nan mean beside
+        # zero steps names the mean.
+        for field in ("steps", "located"):
+            value = getattr(self, field)
+            if (not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"track report {field} must be an int of "
+                    f"at least 1: got {value!r}")
+        numbers = {}
+        for field in ("coverage", "mean_error_m",
+                      "median_error_m", "p90_error_m",
+                      "max_error_m"):
+            numbers[field] = _finite_float(
+                getattr(self, field), field)
+        if self.floor_accuracy is not None:
+            numbers["floor_accuracy"] = _finite_float(
+                self.floor_accuracy, "floor_accuracy")
+        # Then ranges and the definitional relations.
+        for field in ("steps", "located"):
+            if getattr(self, field) < 1:
+                raise ValueError(
+                    f"track report {field} must be an int of "
+                    f"at least 1: got {getattr(self, field)!r}")
+        if self.located > self.steps:
+            raise ValueError(
+                f"track report located ({self.located!r}) "
+                f"exceeds steps ({self.steps!r})")
+        if not 0.0 < numbers["coverage"] <= 1.0:
+            raise ValueError(
+                "track report coverage must be in (0.0, 1.0]: "
+                f"got {self.coverage!r}")
+        if numbers["coverage"] != self.located / self.steps:
+            raise ValueError(
+                f"track report coverage ({self.coverage!r}) "
+                "is not located / steps "
+                f"({self.located / self.steps!r})")
+        for field in ("mean_error_m", "median_error_m",
+                      "p90_error_m", "max_error_m"):
+            if numbers[field] < 0:
+                raise ValueError(
+                    f"track report {field} must not be "
+                    f"negative: got {getattr(self, field)!r}")
+        if numbers["median_error_m"] > numbers["p90_error_m"]:
+            raise ValueError(
+                "track report median_error_m "
+                f"({self.median_error_m!r}) exceeds "
+                f"p90_error_m ({self.p90_error_m!r})")
+        for field in ("mean_error_m", "p90_error_m"):
+            if numbers[field] > numbers["max_error_m"]:
+                raise ValueError(
+                    f"track report {field} "
+                    f"({getattr(self, field)!r}) exceeds "
+                    f"max_error_m ({self.max_error_m!r})")
+        if "floor_accuracy" in numbers and not (
+                0.0 <= numbers["floor_accuracy"] <= 1.0):
+            raise ValueError(
+                "track report floor_accuracy must be in "
+                f"[0.0, 1.0]: got {self.floor_accuracy!r}")
+        for field, value in numbers.items():
+            object.__setattr__(self, field, value)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for dashboards and regression logs."""

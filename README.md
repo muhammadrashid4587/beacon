@@ -939,6 +939,29 @@ carried, no telemetry at all, telemetry without a report
 count and a one-sided sequence span still construct as
 before.
 
+The `TrackReport` constructor got the same audit in
+v0.158.0: `RewalkConfirmation` was audited in v0.157.0,
+but the accuracy report the scorer builds validated
+nothing itself, so zero steps, more located steps than
+scored, a coverage above 1 or disagreeing with
+`located / steps`, a nan or negative error, a median
+worse than the 90th percentile and a floor accuracy of
+2 all constructed, and only some of it was caught later,
+far from the mistake. It now validates the whole input
+first and raises `ValueError` — every field's type and
+finiteness before any range or consistency, so the error
+names the field that is actually bad — to the standard
+the scorer itself emits: at least one step and one
+located step, coverage in (0, 1] and exactly
+`located / steps`, error figures not negative with
+median no worse than p90 and neither the mean nor p90
+worse than the worst step, and a floor accuracy of
+`None` or in [0, 1]; numbers normalise to float. Beyond
+those definitional relations the figures are not
+cross-gated: a mean above p90 on a skewed walk or below
+the median, and a floor accuracy that is not a whole
+share of the located steps, still construct as before.
+
 Use it as a library:
 
 ```python
