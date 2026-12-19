@@ -41,10 +41,11 @@ Honest edge cases, handled rather than papered over:
   floor would drag the new floor's estimates backwards.
 """
 
+import math
 from dataclasses import dataclass
 
 from .beacon import Beacon
-from .rssi import _check_rssi, rssi_to_distance
+from .rssi import _check_rssi, _finite_float, rssi_to_distance
 
 # The winning floor must clear this confidence before the engine
 # switches to it; below it, a disagreeing vote is treated as noise
@@ -52,25 +53,130 @@ from .rssi import _check_rssi, rssi_to_distance
 DEFAULT_FLOOR_SWITCH_CONFIDENCE = 0.6
 
 
+# --- Position / FloorEstimate constructor audit (v0.153.0) -------
+# BatteryTelemetry was audited in v0.152.0, but the two result
+# types this module hands every caller validated nothing: a nan
+# or string coordinate, a bool floor (silently floor 1), and a
+# floor_confidence of 2 or nan all constructed a Position no
+# estimate could have produced, and a FloorEstimate could name
+# a floor its own scores never heard, claim a confidence of 7
+# or nan, carry empty scores, or alias the caller's dict so
+# mutating it afterwards rewrote the frozen estimate. Both
+# constructors now validate the whole input first — every field
+# a finite number / int floor before any range or consistency
+# check, so the error names the field that is actually bad —
+# and raise ValueError. A FloorEstimate must also agree with
+# itself: the floor is a highest scorer in its scores and the
+# confidence is that floor's share of the total (computed
+# scaled, so huge or tiny scores give their share instead of
+# overflowing the sum). The scores are copied, so the estimate
+# cannot be rewritten through the caller's dict.
+
+
+def _check_floor(value, label: str = "floor") -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(
+            f"{label} must be an int: got {value!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class FloorEstimate:
     """The result of one floor vote: the floor, its confidence, and
-    every floor's score (the summed beacon weights)."""
+    every floor's score (the summed beacon weights).
+
+    Validated at construction (v0.153.0): ``floor`` an int,
+    ``confidence`` a finite number in (0, 1], ``scores`` a
+    non-empty dict of int floors to finite, non-negative
+    scores — and the three must agree: the floor is a highest
+    scorer and the confidence is its share of the total score.
+    The scores are copied, so later mutation of the caller's
+    dict does not rewrite the estimate.
+    """
 
     floor: int
     confidence: float
     scores: dict[int, float]
 
+    def __post_init__(self) -> None:
+        floor = _check_floor(self.floor)
+        confidence = _finite_float(self.confidence, "confidence")
+        if not isinstance(self.scores, dict) or not self.scores:
+            raise ValueError(
+                "scores must be a non-empty dict of floor to "
+                f"score: got {self.scores!r}")
+        scores = {}
+        for score_floor, score in self.scores.items():
+            _check_floor(score_floor, "scores key")
+            scores[score_floor] = _finite_float(
+                score, f"scores[{score_floor!r}]")
+        if not 0.0 < confidence <= 1.0:
+            raise ValueError(
+                f"confidence must be in (0, 1]: "
+                f"got {self.confidence!r}")
+        for score_floor, score in scores.items():
+            if score < 0.0:
+                raise ValueError(
+                    f"scores[{score_floor!r}] must not be "
+                    f"negative: got {score!r}")
+        if floor not in scores:
+            raise ValueError(
+                f"floor {floor!r} is not in scores "
+                f"{sorted(scores)!r}: a vote only picks a "
+                "floor that was heard")
+        best = max(scores.values())
+        if scores[floor] < best:
+            raise ValueError(
+                f"floor {floor!r} scores {scores[floor]!r}, "
+                f"below the highest score {best!r}: the "
+                "winning floor is a highest scorer")
+        if best <= 0.0:
+            raise ValueError(
+                "scores must have a positive highest score: "
+                f"got {self.scores!r}")
+        # The winner's share, scaled by the best score so a
+        # sum of huge scores does not overflow to inf (share
+        # nan) and a sum of tiny ones does not underflow.
+        share = ((scores[floor] / best)
+                 / sum(score / best for score in scores.values()))
+        if not math.isclose(confidence, share,
+                            rel_tol=1e-9, abs_tol=1e-12):
+            raise ValueError(
+                f"confidence {self.confidence!r} is not floor "
+                f"{floor!r}'s share of the scores ({share!r})")
+        object.__setattr__(self, "confidence", confidence)
+        object.__setattr__(self, "scores", scores)
+
 
 @dataclass(frozen=True)
 class Position:
     """A localised device: (x, y) in metres on ``floor``, with the
-    confidence of the floor vote that put it there."""
+    confidence of the floor vote that put it there.
+
+    Validated at construction (v0.153.0): ``x`` and ``y`` finite
+    numbers, ``floor`` an int, and ``floor_confidence`` a finite
+    number in [0, 1] — 0 is the hysteresis case, a kept floor
+    no heard beacon voted for.
+    """
 
     x: float
     y: float
     floor: int
     floor_confidence: float
+
+    def __post_init__(self) -> None:
+        x = _finite_float(self.x, "x")
+        y = _finite_float(self.y, "y")
+        _check_floor(self.floor)
+        confidence = _finite_float(
+            self.floor_confidence, "floor_confidence")
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError(
+                f"floor_confidence must be in [0, 1]: "
+                f"got {self.floor_confidence!r}")
+        object.__setattr__(self, "x", x)
+        object.__setattr__(self, "y", y)
+        object.__setattr__(self, "floor_confidence", confidence)
 
 
 def _beacon_map(beacons) -> dict[str, Beacon]:

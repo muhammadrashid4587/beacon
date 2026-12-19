@@ -831,6 +831,25 @@ parameters represent, while int parameters, banker's
 rounding at a half-quantum and a quantum above the whole
 range still behave as before.
 
+The `Position` and `FloorEstimate` constructors got the same
+audit in v0.153.0: both result types validated nothing, so a
+nan or string coordinate, a bool floor silently meaning floor
+1 and a `floor_confidence` of 2 or nan constructed a `Position`
+no estimate could have produced, and a `FloorEstimate` could
+name a floor its own scores never heard, claim a confidence
+of 7 or nan, carry empty scores, or alias the caller's scores
+dict so mutating it afterwards rewrote the frozen estimate.
+Both now validate the whole input first and raise `ValueError`
+— every field a finite number and the floor an int before any
+range check, so the error names the field that is actually
+bad — a `FloorEstimate` must agree with its own scores (the
+floor a highest scorer, the confidence its share of the
+total, computed scaled so huge or tiny scores give their
+share instead of overflowing the sum), and the scores are
+copied, while int coordinates, a basement floor, a zero
+`floor_confidence` (the hysteresis case), a tied vote and a
+zero score beside the winner still construct as before.
+
 Use it as a library:
 
 ```python
