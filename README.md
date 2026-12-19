@@ -756,6 +756,24 @@ inf, nan or a degenerate misreport, while int/tuple inputs, a
 zero distance at a beacon, equal axes, any finite angle and a
 tiny positive axis still work.
 
+`trilaterate` itself got the same audit in v0.149.0: a bool
+distance or coordinate read as 1, a bytes beacon read as its
+byte values, a string/None/dict/set container or entry
+crashed with `TypeError`/`KeyError`, a nan/inf coordinate or
+distance was misreported as a non-finite position, and an
+int too large to convert crashed with `OverflowError`. Its
+absolute determinant threshold was scale-dependent too: a
+tiny but determined layout (1e-200 m) read as collinear,
+and huge finite coordinates/distances (1e308) overflowed
+the normal equations into a non-finite misreport. Both
+inputs are now validated whole first and raise `ValueError`
+— every entry, even past a length mismatch — and the solve
+runs centred on the first beacon and scaled by the layout's
+own span, with a relative collinearity check, so huge, tiny
+and far-offset layouts give their representable position,
+while int/tuple/list inputs, a zero distance and negative
+coordinates still solve.
+
 Use it as a library:
 
 ```python
