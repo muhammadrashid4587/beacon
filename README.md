@@ -917,6 +917,28 @@ to [-1, 1] alongside, since a perfectly correlated series
 could round to 1.0000000000000002 and the monitor's own
 verdict would then fail its constructor.
 
+
+The `RewalkConfirmation` constructor got the same audit in
+v0.157.0: `DriftClassification` was audited in v0.156.0 and
+the export/load audit (v0.137.0) already enforced a field
+standard on a confirmation in a track row after the fact,
+but the constructor itself validated nothing, so an empty
+id, a bogus outcome or verdict, a nan re-walk mean or
+telemetry loss, a bool report count and a reversed
+battery-report sequence span all constructed, and only some
+of it was caught later, far from the mistake. It now
+validates the whole input first and raises `ValueError` —
+every field's type and finiteness before any emptiness,
+membership or range, so the error names the field that is
+actually bad — to that same standard, and numbers normalise
+to float. Consistency between fields is deliberately loose
+beyond the sequence span, matching the shapes
+`confirm_battery_sag` and hand-built confirmations pass: a
+non-sag first verdict read inconclusive with telemetry
+carried, no telemetry at all, telemetry without a report
+count and a one-sided sequence span still construct as
+before.
+
 Use it as a library:
 
 ```python

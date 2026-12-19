@@ -1085,6 +1085,7 @@ UNCERTAIN_MIN_T = 3.0
 SAG_LONG_MEAN_MIN_T = 1.5
 
 VERDICTS = ("healthy", "battery-sag", "moved", "noisy", "uncertain")
+REWALK_OUTCOMES = ("confirmed", "refuted", "inconclusive")
 
 
 def _mean(values: list[float]) -> float:
@@ -1947,6 +1948,24 @@ class RewalkConfirmation:
     numbers the outcome rests on (the latter None when the
     re-walk carried too few battery reports to compare).
     ``reason`` says in words why this outcome was reached.
+
+    Validated at construction (v0.157.0), to the same field
+    standard the export/load audit (v0.137.0) already enforced
+    on a confirmation in a track row after the fact: a
+    non-empty id and reason, a known outcome and two known
+    verdicts, finite re-walk numbers normalised to float
+    (the telemetry loss either None or finite), report
+    counts of at least 0 or None, and a battery report
+    sequence span that does not run backwards. The whole
+    input's types are checked before any emptiness,
+    membership or range, so the error names the field that
+    is actually bad. Consistency between fields is
+    deliberately not gated beyond the sequence span,
+    matching the shapes ``confirm_battery_sag`` and
+    hand-built confirmations pass: a non-sag first verdict
+    read inconclusive with telemetry carried, no telemetry
+    at all, telemetry without a report count and a
+    one-sided sequence span still construct as before.
     """
 
     id: str
@@ -1959,6 +1978,73 @@ class RewalkConfirmation:
     rewalk_battery_report_count: int | None = None
     rewalk_battery_report_first_seq: int | None = None
     rewalk_battery_report_last_seq: int | None = None
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type and finiteness
+        # before any emptiness, membership or range, so a nan
+        # telemetry loss beside an empty id names the loss.
+        for field in ("id", "outcome", "reason", "first_verdict",
+                      "rewalk_verdict"):
+            value = getattr(self, field)
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"re-walk confirmation {field} must be a "
+                    f"non-empty string: got {value!r}")
+        numbers = {"rewalk_mean_residual_db": _finite_float(
+            self.rewalk_mean_residual_db,
+            "rewalk_mean_residual_db")}
+        if self.rewalk_battery_telemetry_loss_db is not None:
+            numbers["rewalk_battery_telemetry_loss_db"] = (
+                _finite_float(
+                    self.rewalk_battery_telemetry_loss_db,
+                    "rewalk_battery_telemetry_loss_db"))
+        for field in ("rewalk_battery_report_count",
+                      "rewalk_battery_report_first_seq",
+                      "rewalk_battery_report_last_seq"):
+            value = getattr(self, field)
+            if value is not None and (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"re-walk confirmation {field} must be an "
+                    f"int of at least 0: got {value!r}")
+        # Then emptiness, membership and ranges.
+        for field in ("id", "reason"):
+            if not getattr(self, field):
+                raise ValueError(
+                    f"re-walk confirmation {field} must be a "
+                    f"non-empty string: "
+                    f"got {getattr(self, field)!r}")
+        if self.outcome not in REWALK_OUTCOMES:
+            raise ValueError(
+                "re-walk confirmation outcome must be one of "
+                f"{REWALK_OUTCOMES}: got {self.outcome!r}")
+        for field in ("first_verdict", "rewalk_verdict"):
+            if getattr(self, field) not in VERDICTS:
+                raise ValueError(
+                    f"re-walk confirmation {field} must be one "
+                    f"of {VERDICTS}: "
+                    f"got {getattr(self, field)!r}")
+        for field in ("rewalk_battery_report_count",
+                      "rewalk_battery_report_first_seq",
+                      "rewalk_battery_report_last_seq"):
+            value = getattr(self, field)
+            if value is not None and value < 0:
+                raise ValueError(
+                    f"re-walk confirmation {field} must be an "
+                    f"int of at least 0: got {value!r}")
+        if (self.rewalk_battery_report_first_seq is not None
+                and self.rewalk_battery_report_last_seq is not None
+                and self.rewalk_battery_report_last_seq
+                < self.rewalk_battery_report_first_seq):
+            raise ValueError(
+                "re-walk confirmation "
+                "rewalk_battery_report_last_seq "
+                f"({self.rewalk_battery_report_last_seq!r}) is "
+                "before rewalk_battery_report_first_seq "
+                f"({self.rewalk_battery_report_first_seq!r})")
+        for field, value in numbers.items():
+            object.__setattr__(self, field, value)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for dashboards and work orders."""
