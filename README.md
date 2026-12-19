@@ -722,6 +722,39 @@ same check the Kalman update uses, before the history is
 touched, so a rejected step leaves the filter exactly as it
 was, while an int pair, a list pair, negative and tiny
 coordinates still update.
+The uncertainty/ellipse helpers got the same audit in
+v0.148.0: `PositionUncertainty` validated nothing, so a bool
+axis read as 1.0, a nan axis produced a nan covariance and rms
+sigma, an inf axis an inf/nan covariance, a zero axis crashed
+`contains` with ZeroDivisionError, a negative one contained
+points anyway, a semi-minor above the semi-major rode through
+(the track export already rejects that triple), and a
+string/None/huge-int field crashed the helpers with
+TypeError/OverflowError — while `ellipse_rms_sigma` never
+looked at the angle, so a nan/inf/string angle passed. The
+helpers took a non-ellipse on trust (AttributeError), and
+`contains` read a bool/nan/inf point as inside/outside and a
+three-tuple centre by its first two entries.
+`ellipse_from_covariance` crashed on a scalar/None/string
+entry, read a bool diagonal as a variance, overflowed on a
+huge near-singular covariance, and returned inf axes for a
+huge diagonal one whose axes are representable.
+`estimate_uncertainty` crashed on None/string/scalar beacons,
+positions, distances and exponents, read bools as 1, silently
+dropped a negative or inf distance (the inf one still
+counting toward the three-beacon minimum while contributing
+nothing), misreported nan inputs and an inf exponent as
+degenerate geometry, and its absolute determinant threshold
+was scale-dependent, so a large finite `sigma_rssi_db` (1e6)
+or tiny distances read as degenerate too. Every helper now
+validates its whole input first and raises `ValueError` —
+angle included where the outcome never reads it — and the
+covariance eigen-decomposition and trilateration weights are
+computed scaled, so huge/tiny covariances, sigmas, distances
+and exponents give their representable ellipse instead of
+inf, nan or a degenerate misreport, while int/tuple inputs, a
+zero distance at a beacon, equal axes, any finite angle and a
+tiny positive axis still work.
 
 Use it as a library:
 
