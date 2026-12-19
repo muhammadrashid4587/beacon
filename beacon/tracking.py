@@ -160,6 +160,47 @@ DRIFT_CONSENSUS_SWITCH_MARGIN = 0.67
 DRIFT_CONSENSUS_SETTLE_STEPS = DRIFT_CONSENSUS_WINDOW * 3 // 4
 
 
+# --- ExcludedBeacon / ForecastFlag / DriftAlarm audit (v0.155.0)
+# LivePosition was audited in v0.154.0, but the nested result
+# types it carries validated nothing themselves: an excluded
+# beacon with an empty id or reason, a forecast flag claiming
+# ``never`` in 3 hours (or a milestone in nan hours under a
+# made-up status), and a drift alarm with a nan residual over
+# zero samples all constructed, and only some of it was caught
+# later at export. The three constructors now validate the
+# whole input first — every field's type before any range,
+# membership or consistency check, so the error names the
+# field that is actually bad — and raise ValueError. A flag's
+# consistency is deliberately the loose kind ``forecast_flags``
+# itself emits as a track runs: ``hours`` is the soonest
+# remaining horizon and the named milestone's horizon is that
+# soonest (``never`` exactly when every horizon is inf), but
+# the status is the plan-time status, so it need not agree
+# with horizons elapsed time has since floored at zero, and a
+# milestone floored at zero need not win the tie it now sits in.
+
+
+def _check_flag_hours_type(value, label: str) -> float:
+    """One forecast hour count's type, as a float.
+
+    Bool/string/None and an int too large to convert are type
+    errors named here; nan, a negative count and -inf are
+    range errors checked only once the whole flag's types are
+    known, and +inf (never) is a legitimate horizon.
+    """
+    if (not isinstance(value, (int, float))
+            or isinstance(value, bool)):
+        raise ValueError(
+            f"{label} must be hours from now, 0 or more, or inf "
+            f"for never: got {value!r}")
+    try:
+        return float(value)
+    except OverflowError:
+        raise ValueError(
+            f"{label} must be hours from now, 0 or more, or inf "
+            f"for never: got {value!r}") from None
+
+
 @dataclass(frozen=True)
 class ExcludedBeacon:
     """A beacon left out of a live position, and why.
@@ -168,10 +209,27 @@ class ExcludedBeacon:
     for a beacon that went dark mid-track, how long it has been
     unheard and the dark window it crossed, e.g.
     ``"no reading for 12.0s (dark after 10.0s)"``.
+
+    Validated at construction (v0.155.0): both fields must be
+    non-empty strings.
     """
 
     id: str
     reason: str
+
+    def __post_init__(self) -> None:
+        for label, value in (("id", self.id),
+                             ("reason", self.reason)):
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"excluded beacon {label} must be a "
+                    f"non-empty string: got {value!r}")
+        for label, value in (("id", self.id),
+                             ("reason", self.reason)):
+            if not value:
+                raise ValueError(
+                    f"excluded beacon {label} must be a "
+                    f"non-empty string: got {value!r}")
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output and dashboards."""
@@ -192,6 +250,15 @@ class ForecastFlag:
     so a dashboard can show why the date is what it is.
     ``status`` is the forecast's own status (``ok``, ``degrading``
     or ``dark``).
+
+    Validated at construction (v0.155.0): a non-empty beacon
+    id, a known milestone and status, and hour counts that are
+    0 or more or ``math.inf`` (never), normalised to float,
+    with ``hours`` the soonest horizon and the named
+    milestone's horizon that soonest — ``never`` exactly when
+    every horizon is inf. The status is not checked against
+    the horizons: it is the plan-time status, and elapsed time
+    floors the horizons at zero without rewriting it.
     """
 
     beacon_id: str
@@ -201,6 +268,84 @@ class ForecastFlag:
     hours_to_dark: float
     hours_to_rssi_loss_db: float
     hours_to_extra_noise_db: float
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type, in declaration
+        # order, before any range, membership or consistency
+        # check below.
+        if not isinstance(self.beacon_id, str):
+            raise ValueError(
+                "forecast flag beacon_id must be a non-empty "
+                f"string: got {self.beacon_id!r}")
+        if not isinstance(self.milestone, str):
+            raise ValueError(
+                "forecast flag milestone must be a string: "
+                f"got {self.milestone!r}")
+        hours = _check_flag_hours_type(self.hours, "hours")
+        if not isinstance(self.status, str):
+            raise ValueError(
+                "forecast flag status must be a string: "
+                f"got {self.status!r}")
+        horizons = tuple(
+            _check_flag_hours_type(value, label)
+            for label, value in (
+                ("hours_to_dark", self.hours_to_dark),
+                ("hours_to_rssi_loss_db",
+                 self.hours_to_rssi_loss_db),
+                ("hours_to_extra_noise_db",
+                 self.hours_to_extra_noise_db)))
+        # Ranges, membership and consistency, once the whole
+        # input is known to be the right shape.
+        if not self.beacon_id:
+            raise ValueError(
+                "forecast flag beacon_id must be a non-empty "
+                f"string: got {self.beacon_id!r}")
+        milestones = (REASON_DARK, REASON_LOSS, REASON_NOISE,
+                      REASON_NEVER)
+        if self.milestone not in milestones:
+            raise ValueError(
+                f"forecast flag milestone must be one of "
+                f"{milestones}: got {self.milestone!r}")
+        for label, value in (("hours", hours),) + tuple(zip(
+                ("hours_to_dark", "hours_to_rssi_loss_db",
+                 "hours_to_extra_noise_db"), horizons)):
+            if math.isnan(value) or value < 0.0:
+                raise ValueError(
+                    f"{label} must be hours from now, 0 or "
+                    f"more, or inf for never: got {value!r}")
+        statuses = ("ok", "degrading", "dark")
+        if self.status not in statuses:
+            raise ValueError(
+                f"forecast flag status must be one of "
+                f"{statuses}: got {self.status!r}")
+        soonest = min(horizons)
+        if hours != soonest:
+            raise ValueError(
+                f"hours ({hours!r}) must be the soonest "
+                f"forecast horizon ({soonest!r})")
+        if self.milestone == REASON_NEVER:
+            if not math.isinf(soonest):
+                raise ValueError(
+                    "milestone 'never' disagrees with finite "
+                    f"horizons: soonest is {soonest!r} hours")
+        else:
+            if math.isinf(hours):
+                raise ValueError(
+                    f"milestone {self.milestone!r} disagrees "
+                    "with infinite horizons: only 'never' "
+                    "is inf hours away")
+            named = horizons[milestones.index(self.milestone)]
+            if named != hours:
+                raise ValueError(
+                    f"milestone {self.milestone!r} disagrees "
+                    f"with the horizons: its horizon is "
+                    f"{named!r} hours, not the soonest "
+                    f"{hours!r}")
+        object.__setattr__(self, "hours", hours)
+        for label, value in zip(
+                ("hours_to_dark", "hours_to_rssi_loss_db",
+                 "hours_to_extra_noise_db"), horizons):
+            object.__setattr__(self, label, value)
 
     def to_dict(self) -> dict:
         """JSON-friendly form; never-reached horizons are null."""

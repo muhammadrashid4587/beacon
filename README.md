@@ -871,6 +871,29 @@ a zero `floor_confidence` and a beacon both heard and
 excluded (the readmission state the tracker itself emits
 while a dark beacon's streak runs) still construct as before.
 
+The `ExcludedBeacon`, `ForecastFlag` and `DriftAlarm`
+constructors got the same audit in v0.155.0: `LivePosition`
+was audited in v0.154.0, but the nested result types it
+carries validated nothing themselves, so an excluded beacon
+with an empty id or reason, a forecast flag claiming `never`
+in 3 hours (or a milestone in nan hours under a made-up
+status), and a drift alarm with a nan residual over zero
+samples all constructed, and only some of it was caught later
+at export. All three now validate the whole input first and
+raise `ValueError` — every field's type before any range,
+membership or consistency check, so the error names the field
+that is actually bad — and numbers normalise to float. A
+flag's consistency is deliberately the loose kind
+`forecast_flags` itself emits as a track runs: `hours` is
+the soonest remaining horizon and the named milestone's
+horizon is that soonest (`never` exactly when every horizon
+is inf), but the status is the plan-time status, so elapsed
+time flooring the horizons at zero neither rewrites it nor
+makes the floored milestone win the tie it now sits in; and
+a drift alarm's residual is not gated on size, because
+`DriftMonitor.status` reports it inside the alarm threshold
+too.
+
 Use it as a library:
 
 ```python

@@ -70,10 +70,9 @@ class LivePositionAuditTest(unittest.TestCase):
             (dict(heard=("A", 7)), "heard"),
             (dict(excluded="D"), "excluded"),
             (dict(excluded=("D",)), "excluded"),
-            (dict(excluded=(ExcludedBeacon("", "dark"),)),
-             "excluded"),
-            (dict(excluded=(ExcludedBeacon("D", ""),)),
-             "excluded"),
+            # Empty excluded id/reason cases moved to the
+            # ExcludedBeacon constructor audit (v0.155.0):
+            # they can no longer be constructed at all.
             (dict(battery={"A": 0.5}), "battery"),
             (dict(battery=(("A",),)), "battery"),
             (dict(battery=(("A", 0.5, 0.6),)), "battery"),

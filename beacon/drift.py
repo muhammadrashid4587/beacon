@@ -476,7 +476,7 @@ from dataclasses import dataclass
 from .beacon import Beacon
 from .filter import MEASURED_MEASUREMENT_NOISE_M, KalmanFilter
 from .health import DEFAULT_DRIFT_THRESHOLD_DB
-from .rssi import (_check_finite_number, _check_rssi,
+from .rssi import (_check_finite_number, _check_rssi, _finite_float,
                    distance_to_rssi, rssi_to_distance)
 from .trilateration import trilaterate
 from .uncertainty import ellipse_rms_sigma, estimate_uncertainty
@@ -1544,11 +1544,44 @@ class DriftAlarm:
     means the beacon reads louder than its calibration says it
     should — power up, or moved closer), and ``samples`` is how many
     readings are in the window.
+
+    Validated at construction (v0.155.0): a non-empty beacon
+    id, a finite mean residual (normalised to float), and a
+    sample count of at least 1 — a mean over no readings is
+    not a status the monitor can report. The residual's size
+    is not gated here: ``DriftMonitor.status`` reports it
+    inside the alarm threshold too, and only ``alarm`` applies
+    the threshold.
     """
 
     id: str
     mean_residual_db: float
     samples: int
+
+    def __post_init__(self) -> None:
+        # Whole input first: every field's type before the
+        # sample count's range, so a nan residual beside zero
+        # samples names the residual.
+        if not isinstance(self.id, str):
+            raise ValueError(
+                "drift alarm id must be a non-empty string: "
+                f"got {self.id!r}")
+        mean = _finite_float(
+            self.mean_residual_db, "mean_residual_db")
+        if (not isinstance(self.samples, int)
+                or isinstance(self.samples, bool)):
+            raise ValueError(
+                "drift alarm samples must be an int: "
+                f"got {self.samples!r}")
+        if not self.id:
+            raise ValueError(
+                "drift alarm id must be a non-empty string: "
+                f"got {self.id!r}")
+        if self.samples < 1:
+            raise ValueError(
+                "drift alarm samples must be at least 1: "
+                f"got {self.samples!r}")
+        object.__setattr__(self, "mean_residual_db", mean)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output and dashboards."""
