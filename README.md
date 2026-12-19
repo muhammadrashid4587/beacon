@@ -774,6 +774,28 @@ and far-offset layouts give their representable position,
 while int/tuple/list inputs, a zero distance and negative
 coordinates still solve.
 
+The path-loss model itself got the same audit in v0.150.0:
+`distance_to_rssi`/`rssi_to_distance` took their inputs on
+trust, so a bool distance, RSSI or exponent read as 1, a
+string or None crashed with `TypeError`, nan/inf inputs
+returned nan, inf or 0.0, an int too large to convert crashed
+`rssi_to_distance` with `OverflowError`, and
+`distance_to_rssi` accepted a zero or negative exponent — a
+flat or inverted model — that `rssi_to_distance` and `Beacon`
+both reject. Extreme finite inputs overflowed the naive
+arithmetic too: 1 m with a huge exponent returned nan
+(inf × log10(1)), a huge RSSI gap over a huge exponent
+returned nan (inf / inf) though the distance is about
+1.58 m, and a genuinely unrepresentable result raised
+`OverflowError` or returned inf. All three inputs are now
+validated whole first and raise `ValueError`, the exponent
+must be positive in both directions, and the arithmetic runs
+scaled by powers of two, so representable extremes give
+their value and unrepresentable ones raise `ValueError`,
+while int inputs, the sub-0.1 m clamp and a distance below
+the smallest subnormal underflowing to 0.0 still behave as
+before.
+
 Use it as a library:
 
 ```python
