@@ -1137,6 +1137,27 @@ float. Loose shapes still construct: a basement
 three or more beacons (collinear), list warnings and
 verdicts, and a tiny positive sigma.
 
+The `BeaconForecast` and `DeploymentPlan` constructors got
+the same audit in v0.167.0: both were validated in v0.133.0,
+but the whole input was not checked first — a level above 1
+beside a string drain named the level's range, negative
+hours beside a nan threshold named the hours, no forecasts
+beside a nan earliest named the empty forecasts, and a
+duplicated beacon beside a string earliest named the
+duplicate, rather than the field that is actually bad — a
+horizon too large to convert (`10**400`) crashed with
+`OverflowError` instead of raising `ValueError`, and the
+numbers did not normalise, so a hand-built forecast or plan
+carried ints where `forecast_beacon` and `plan_deployment`
+emit floats. They now validate the whole input first and
+raise `ValueError` — every field's type and finiteness
+before the id's emptiness, ranges, signs, relations, status
+membership, forecast count, duplicate ids or soonest-dark
+order, a huge horizon included — and normalise the numbers
+to float. Loose shapes still construct: a whitespace id,
+zero thresholds, inf horizons on a beacon that does not
+drain, and list forecasts.
+
 Use it as a library:
 
 ```python

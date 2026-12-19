@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .battery import BatteryModel
-from .rssi import _check_finite_number
+from .rssi import _check_finite_number, _finite_float
 
 _STATUSES = ("ok", "degrading", "dark")
 
@@ -53,20 +53,46 @@ def _check_beacon_id(beacon_id) -> None:
             f"beacon id must be a non-empty string: {beacon_id!r}")
 
 
-def _check_hours(value, label: str) -> None:
-    """One forecast horizon: hours from now, or inf for never.
+def _hours_float(value, label: str) -> float:
+    """One horizon's type, returned as a float (inf allowed).
 
     A bool is not an hour count, a string is not coerced, nan
     is not a horizon (it sorted and compared as neither sooner
     nor later, so a nan-dark beacon produced a swap due now for
-    going dark), and a milestone in the past is 0, not negative.
+    going dark), and an int too large to convert (``10**400``)
+    is a ValueError rather than the OverflowError
+    ``math.isnan`` raised on it (v0.167.0). The sign is the
+    caller's second pass, so a whole input's types can be
+    checked before any horizon's negativity.
     """
     if (not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or math.isnan(value) or value < 0):
+            or isinstance(value, bool)):
         raise ValueError(
             f"{label} must be hours from now, 0 or more, or inf "
             f"for never: got {value!r}")
+    try:
+        hours = float(value)
+    except OverflowError:  # an int too large to convert
+        hours = math.nan
+    if math.isnan(hours):
+        raise ValueError(
+            f"{label} must be hours from now, 0 or more, or inf "
+            f"for never: got {value!r}")
+    return hours
+
+
+def _check_hours(value, label: str) -> float:
+    """One forecast horizon: hours from now, or inf for never.
+
+    ``_hours_float`` plus the sign: a milestone in the past is
+    0, not negative. Returns the horizon as a float.
+    """
+    hours = _hours_float(value, label)
+    if hours < 0:
+        raise ValueError(
+            f"{label} must be hours from now, 0 or more, or inf "
+            f"for never: got {value!r}")
+    return hours
 
 
 def _status_for(hours_to_dark: float,
@@ -107,6 +133,9 @@ class BeaconForecast:
     is exactly 0 hours to the loss threshold without being dark,
     and a beacon that does not drain reaches each milestone now
     or never.
+
+    Re-audited in v0.167.0 — whole input first, numbers
+    normalise to float (see ``__post_init__``).
     """
 
     beacon_id: str
@@ -120,56 +149,87 @@ class BeaconForecast:
     status: str = "ok"
 
     def __post_init__(self):
-        _check_beacon_id(self.beacon_id)
-        _check_finite_number(self.level, "level")
-        if not 0.0 <= self.level <= 1.0:
+        # Re-audited in v0.167.0, following the
+        # FloorLayoutVerdict/LayoutValidation audit
+        # (v0.166.0): every field's type and finiteness is
+        # checked before the id's emptiness, the level's
+        # range, any sign, the no-drain/milestone relations
+        # or the status membership, so the error names the
+        # field that is actually bad (a level above 1 beside
+        # a string drain names the drain; negative hours
+        # beside a nan threshold name the threshold; a
+        # milestone after the dark beside a non-string
+        # status names the status), a horizon too large to
+        # convert (10**400) is a ValueError rather than the
+        # OverflowError math.isnan raised, and the numbers
+        # normalise to float instead of ints riding in where
+        # forecast_beacon emits floats.
+        if not isinstance(self.beacon_id, str):
             raise ValueError(
-                f"level must be in [0, 1]: got {self.level}")
-        _check_finite_number(
+                "beacon id must be a non-empty string: "
+                f"{self.beacon_id!r}")
+        level = _finite_float(self.level, "level")
+        drain = _finite_float(
             self.drain_rate_per_hour, "drain_rate_per_hour")
-        if self.drain_rate_per_hour < 0:
-            raise ValueError(
-                "drain_rate_per_hour must not be negative: got "
-                f"{self.drain_rate_per_hour}")
+        hours = {}
         for label, value in (
                 ("hours_to_dark", self.hours_to_dark),
                 ("hours_to_rssi_loss_db",
                  self.hours_to_rssi_loss_db),
                 ("hours_to_extra_noise_db",
                  self.hours_to_extra_noise_db)):
-            _check_hours(value, label)
-            if (self.drain_rate_per_hour == 0.0
-                    and value not in (0.0, math.inf)):
-                raise ValueError(
-                    f"{label} must be 0 or inf for a beacon that "
-                    f"does not drain: got {value!r}")
+            hours[label] = _hours_float(value, label)
+        thresholds = {}
         for label, value in (
                 ("loss_threshold_db", self.loss_threshold_db),
                 ("noise_threshold_db", self.noise_threshold_db)):
-            _check_finite_number(value, label)
+            thresholds[label] = _finite_float(value, label)
+        if not isinstance(self.status, str):
+            raise ValueError(
+                f"forecast status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        # Then the emptiness, ranges, signs and relations.
+        _check_beacon_id(self.beacon_id)
+        if not 0.0 <= level <= 1.0:
+            raise ValueError(
+                f"level must be in [0, 1]: got {self.level}")
+        if drain < 0:
+            raise ValueError(
+                "drain_rate_per_hour must not be negative: got "
+                f"{self.drain_rate_per_hour}")
+        for label, value in hours.items():
             if value < 0:
                 raise ValueError(
-                    f"{label} must not be negative: got {value}")
+                    f"{label} must be hours from now, 0 or "
+                    f"more, or inf for never: got "
+                    f"{getattr(self, label)!r}")
+            if drain == 0.0 and value not in (0.0, math.inf):
+                raise ValueError(
+                    f"{label} must be 0 or inf for a beacon that "
+                    f"does not drain: got {value!r}")
+        for label, value in thresholds.items():
+            if value < 0:
+                raise ValueError(
+                    f"{label} must not be negative: got "
+                    f"{getattr(self, label)}")
         # A finite loss/noise milestone is reached no later than
         # the dark: past the cutoff the beacon is quiet, so a
         # threshold it has not crossed by then is never crossed
         # (inf), not crossed after going dark.
-        for label, value in (
-                ("hours_to_rssi_loss_db",
-                 self.hours_to_rssi_loss_db),
-                ("hours_to_extra_noise_db",
-                 self.hours_to_extra_noise_db)):
+        for label in ("hours_to_rssi_loss_db",
+                      "hours_to_extra_noise_db"):
+            value = hours[label]
             if (math.isfinite(value)
-                    and value > self.hours_to_dark):
+                    and value > hours["hours_to_dark"]):
                 raise ValueError(
                     f"{label} ({value}) cannot fall after "
-                    f"hours_to_dark ({self.hours_to_dark})")
+                    f"hours_to_dark ({hours['hours_to_dark']})")
         if self.status not in _STATUSES:
             raise ValueError(
                 f"forecast status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
-        expected = _status_for(self.hours_to_dark,
-                               self.hours_to_rssi_loss_db)
+        expected = _status_for(hours["hours_to_dark"],
+                               hours["hours_to_rssi_loss_db"])
         if self.status != expected:
             raise ValueError(
                 f"status {self.status!r} disagrees with the "
@@ -177,6 +237,12 @@ class BeaconForecast:
                 "hours_to_rssi_loss_db="
                 f"{self.hours_to_rssi_loss_db!r}): expected "
                 f"{expected!r}")
+        object.__setattr__(self, "level", level)
+        object.__setattr__(self, "drain_rate_per_hour", drain)
+        for label, value in hours.items():
+            object.__setattr__(self, label, value)
+        for label, value in thresholds.items():
+            object.__setattr__(self, label, value)
 
     def to_dict(self) -> dict:
         """JSON-friendly form; never-reached horizons are null."""
@@ -211,23 +277,45 @@ class DeploymentPlan:
     must be the soonest forecast's own horizon — a duplicated
     beacon, an unsorted plan or a made-up earliest used to flow
     into the schedule's ward deadline and the map legend as if
-    a ward had produced them.
+    a ward had produced them. Re-audited in v0.167.0 — whole
+    input first, earliest normalises to float (see
+    ``__post_init__``).
     """
 
     forecasts: tuple[BeaconForecast, ...]
     earliest_dark_hours: float
 
     def __post_init__(self):
-        if not isinstance(self.forecasts, (list, tuple)) \
-                or not self.forecasts:
+        # Re-audited in v0.167.0, following the
+        # FloorLayoutVerdict/LayoutValidation audit
+        # (v0.166.0): every field's type and finiteness is
+        # checked before the forecast count, duplicate ids,
+        # the soonest-dark order or the earliest's sign, so
+        # the error names the field that is actually bad (no
+        # forecasts beside a nan earliest names the earliest;
+        # a duplicated beacon beside a string earliest names
+        # the earliest; an unsorted plan beside a huge-int
+        # earliest names the earliest, as a ValueError rather
+        # than OverflowError), and the earliest normalises to
+        # float instead of an int riding in where
+        # plan_deployment emits a float.
+        if not isinstance(self.forecasts, (list, tuple)):
+            raise ValueError(
+                "deployment plan needs at least one forecast: "
+                f"got {self.forecasts!r}")
+        for forecast in self.forecasts:
+            if not isinstance(forecast, BeaconForecast):
+                raise ValueError(
+                    f"not a BeaconForecast: {forecast!r}")
+        earliest = _hours_float(
+            self.earliest_dark_hours, "earliest_dark_hours")
+        # Then the count, duplicates, order and sign.
+        if not self.forecasts:
             raise ValueError(
                 "deployment plan needs at least one forecast: "
                 f"got {self.forecasts!r}")
         seen = set()
         for forecast in self.forecasts:
-            if not isinstance(forecast, BeaconForecast):
-                raise ValueError(
-                    f"not a BeaconForecast: {forecast!r}")
             if forecast.beacon_id in seen:
                 raise ValueError(
                     "deployment plan has duplicate forecasts for "
@@ -238,9 +326,12 @@ class DeploymentPlan:
             raise ValueError(
                 "deployment plan forecasts must be soonest-dark "
                 f"first: got hours_to_dark {dark_hours}")
-        _check_hours(self.earliest_dark_hours,
-                     "earliest_dark_hours")
-        if self.earliest_dark_hours != dark_hours[0]:
+        if earliest < 0:
+            raise ValueError(
+                "earliest_dark_hours must be hours from now, 0 "
+                f"or more, or inf for never: got "
+                f"{self.earliest_dark_hours!r}")
+        if earliest != dark_hours[0]:
             raise ValueError(
                 "earliest_dark_hours "
                 f"({self.earliest_dark_hours!r}) must be the "
@@ -248,6 +339,8 @@ class DeploymentPlan:
                 f"({dark_hours[0]!r})")
         object.__setattr__(
             self, "forecasts", tuple(self.forecasts))
+        object.__setattr__(
+            self, "earliest_dark_hours", earliest)
 
     def hours_until_fewer_than(self, n_beacons: int) -> float:
         """Hours until fewer than ``n_beacons`` are still lit.
