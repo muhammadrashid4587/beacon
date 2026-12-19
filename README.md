@@ -1033,6 +1033,26 @@ mean and a `"drifting"` verdict at a small non-zero mean
 (surveys run with other thresholds), a dead verdict, and a
 degenerate `None`-axis cell.
 
+The `HeatmapSummary` and `PlannerCell` constructors got the
+same audit in v0.162.0: both were validated in v0.135.0, but
+the whole input was not checked first, so a worst below the
+mean beside a nan sigma named the relation and negative
+planner hours beside a non-string limiting beacon named the
+hours, rather than the field that is actually bad; numbers
+did not normalise, so a hand-built summary or planner cell
+carried ints where `heatmap_summary` and `planner_heatmap`
+emit floats; and a sigma too large to convert (`10**400`)
+crashed `HeatmapSummary` with `OverflowError` instead of
+raising `ValueError`. They now validate the whole input
+first and raise `ValueError` — every field's type and
+finiteness before positivity, ranges, membership or the
+summary/stable relations — and normalise numbers to float,
+the summary's worst point included. Loose shapes still
+construct: a stable planner cell, a cell degrading at 0
+hours, a one-defined-cell summary whose mean equals its
+worst, and a whitespace limiting-beacon id (`Beacon` itself
+allows one).
+
 Use it as a library:
 
 ```python

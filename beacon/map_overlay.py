@@ -241,6 +241,10 @@ class HeatmapSummary:
     ellipse, left out of both figures; ``n_cells`` is the grid
     size; ``sigma_rssi_db`` is the assumed RSSI noise the cells
     were scored at, so a quoted summary keeps its assumption.
+
+    Validated at construction (v0.135.0); re-audited in
+    v0.162.0 — whole input first, numbers normalise to float
+    (see ``__post_init__``).
     """
 
     mean_semi_major: float
@@ -255,17 +259,49 @@ class HeatmapSummary:
         # no nan mean, no worst below the mean, and the
         # degenerate count leaves a defined cell — a summary of
         # only degenerate cells is the error heatmap_summary
-        # raises, not a summary.
-        _check_positive(self.mean_semi_major, "mean_semi_major")
-        _check_positive(self.worst_semi_major, "worst_semi_major")
-        if self.worst_semi_major < self.mean_semi_major:
+        # raises, not a summary. Re-audited in v0.162.0,
+        # following the BeaconHealth/CoverageCell audit
+        # (v0.161.0): every field's type and finiteness is
+        # checked before positivity, count ranges or the
+        # summary relations, so the error names the field that
+        # is actually bad (a worst below the mean beside a nan
+        # sigma names the sigma); the numbers normalise to
+        # float, worst_point included, instead of ints riding
+        # in where heatmap_summary emits floats; and a sigma
+        # too large to convert (10**400) is a ValueError, not
+        # the OverflowError _check_sigma's math.isfinite raised.
+        mean = _finite_float(self.mean_semi_major,
+                             "mean_semi_major")
+        worst = _finite_float(self.worst_semi_major,
+                              "worst_semi_major")
+        point = _check_point(self.worst_point, "worst_point")
+        worst_point = (_finite_float(point[0], "worst_point x"),
+                       _finite_float(point[1], "worst_point y"))
+        for label, value in (("degenerate_cells",
+                              self.degenerate_cells),
+                             ("n_cells", self.n_cells)):
+            if (not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"{label} must be an int: got {value!r}")
+        sigma = _finite_float(self.sigma_rssi_db,
+                              "sigma_rssi_db")
+        # Then positivity, count ranges and the relations.
+        for label, value in (("mean_semi_major", mean),
+                             ("worst_semi_major", worst)):
+            if value <= 0.0:
+                raise ValueError(
+                    f"{label} must be positive: "
+                    f"got {getattr(self, label)!r}")
+        if sigma <= 0.0:
+            raise ValueError(
+                "sigma_rssi_db must be positive and finite: "
+                f"got {self.sigma_rssi_db!r}")
+        if worst < mean:
             raise ValueError(
                 f"worst_semi_major ({self.worst_semi_major!r}) "
                 f"cannot be below mean_semi_major "
                 f"({self.mean_semi_major!r})")
-        object.__setattr__(
-            self, "worst_point",
-            _check_point(self.worst_point, "worst_point"))
         _check_count(self.n_cells, "n_cells", 1)
         _check_count(self.degenerate_cells, "degenerate_cells", 0)
         if self.degenerate_cells >= self.n_cells:
@@ -274,12 +310,15 @@ class HeatmapSummary:
                 f"leave at least one defined cell of n_cells "
                 f"({self.n_cells})")
         if (self.n_cells - self.degenerate_cells == 1
-                and self.mean_semi_major != self.worst_semi_major):
+                and mean != worst):
             raise ValueError(
                 "with one defined cell the mean is that cell's "
                 "axis, so mean_semi_major must equal "
                 "worst_semi_major")
-        _check_sigma(self.sigma_rssi_db)
+        object.__setattr__(self, "mean_semi_major", mean)
+        object.__setattr__(self, "worst_semi_major", worst)
+        object.__setattr__(self, "worst_point", worst_point)
+        object.__setattr__(self, "sigma_rssi_db", sigma)
 
 
 def coverage_heatmap(beacons: list[Beacon], width_m: float = 20.0,
@@ -368,6 +407,10 @@ class PlannerCell:
     ``"rssi_loss"``, ``"extra_noise"`` or ``"dark"``. All three are
     ``None`` when no beacon near the cell ever degrades — the cell
     is stable, not merely slow to fail.
+
+    Validated at construction (v0.135.0); re-audited in
+    v0.162.0 — whole input first, numbers normalise to float
+    (see ``__post_init__``).
     """
 
     x: float
@@ -381,9 +424,33 @@ class PlannerCell:
         # its limiting beacon/milestone agree — a stable cell
         # names neither, a degrading cell names both, at finite
         # hours from now (never is None, not inf, on a cell).
-        _check_finite_number(self.x, "cell x")
-        _check_finite_number(self.y, "cell y")
-        if self.hours_to_degrade is None:
+        # Re-audited in v0.162.0, following the
+        # BeaconHealth/CoverageCell audit (v0.161.0): every
+        # field's type and finiteness is checked before the
+        # horizon's sign, milestone membership or the
+        # stable/degrading relation, so the error names the
+        # field that is actually bad (negative hours beside a
+        # non-string limiting beacon names the beacon), and
+        # the numbers normalise to float instead of ints
+        # riding in where planner_heatmap emits floats.
+        x = _finite_float(self.x, "cell x")
+        y = _finite_float(self.y, "cell y")
+        hours = None
+        if self.hours_to_degrade is not None:
+            hours = _finite_float(self.hours_to_degrade,
+                                  "hours_to_degrade")
+        if (self.limiting_beacon is not None
+                and not isinstance(self.limiting_beacon, str)):
+            raise ValueError(
+                f"limiting_beacon must be a non-empty string: "
+                f"got {self.limiting_beacon!r}")
+        if (self.limiting_milestone is not None
+                and not isinstance(self.limiting_milestone, str)):
+            raise ValueError(
+                f"limiting_milestone must be one of "
+                f"{_MILESTONES}: got {self.limiting_milestone!r}")
+        # Then the sign, membership and the relation.
+        if hours is None:
             if (self.limiting_beacon is not None
                     or self.limiting_milestone is not None):
                 raise ValueError(
@@ -391,22 +458,23 @@ class PlannerCell:
                     f"beacon or milestone: got "
                     f"{self.limiting_beacon!r} / "
                     f"{self.limiting_milestone!r}")
-            return
-        _check_finite_number(
-            self.hours_to_degrade, "hours_to_degrade")
-        if self.hours_to_degrade < 0:
-            raise ValueError(
-                f"hours_to_degrade must not be negative: got "
-                f"{self.hours_to_degrade!r}")
-        if (not isinstance(self.limiting_beacon, str)
-                or not self.limiting_beacon):
-            raise ValueError(
-                f"limiting_beacon must be a non-empty string: "
-                f"got {self.limiting_beacon!r}")
-        if self.limiting_milestone not in _MILESTONES:
-            raise ValueError(
-                f"limiting_milestone must be one of "
-                f"{_MILESTONES}: got {self.limiting_milestone!r}")
+        else:
+            if hours < 0:
+                raise ValueError(
+                    f"hours_to_degrade must not be negative: got "
+                    f"{self.hours_to_degrade!r}")
+            if not self.limiting_beacon:
+                raise ValueError(
+                    f"limiting_beacon must be a non-empty string: "
+                    f"got {self.limiting_beacon!r}")
+            if self.limiting_milestone not in _MILESTONES:
+                raise ValueError(
+                    f"limiting_milestone must be one of "
+                    f"{_MILESTONES}: got "
+                    f"{self.limiting_milestone!r}")
+        object.__setattr__(self, "x", x)
+        object.__setattr__(self, "y", y)
+        object.__setattr__(self, "hours_to_degrade", hours)
 
 
 @dataclass(frozen=True)
