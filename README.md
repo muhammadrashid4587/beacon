@@ -1178,6 +1178,27 @@ convert (`10**400`) included — and normalise the hours to
 float. Loose shapes still construct: a whitespace id, tie
 reasons, a never swap, and list entries.
 
+The `FingerprintMap` and `MultiFloorFingerprintMap`
+constructors got the same audit in v0.169.0: both were
+validated in v0.131.0, but the whole input was not checked
+first — an empty beacon id beside a non-string id named the
+empty id, a duplicated id beside a non-string named the
+duplicate, an empty floor map beside a string floor named
+the empty map, and a beacon duplicated across floors beside
+a non-map value named the duplicate, rather than the field
+that is actually bad — a floor map's own beacon ids were
+taken on trust, and `FingerprintMap.beacon_ids` was the
+map's own mutable list, so appending a duplicate id after
+construction desynchronised the ids from every cell's
+sums/counts: `locate` crashed with `IndexError` and
+`to_dict` emitted a map `from_dict` rejects. They now
+validate the whole input first and raise `ValueError` —
+every type before emptiness, uniqueness or cross-floor
+overlap, each floor map's ids re-checked — and
+`beacon_ids` is read-only and hands back a copy. Loose
+shapes still construct: a whitespace id, tuple ids, a
+single floor, and a negative floor.
+
 Use it as a library:
 
 ```python

@@ -112,13 +112,28 @@ def _check_k(k) -> None:
 
 def _check_beacon_ids(beacon_ids) -> list[str]:
     """A beacon-id list whole: a list/tuple of unique non-empty
-    strings. A bare string used to split into one-letter ids."""
-    if not isinstance(beacon_ids, (list, tuple)) or not beacon_ids:
+    strings. A bare string used to split into one-letter ids.
+
+    Re-audited in v0.169.0: every element's type is checked
+    before any element's emptiness or the list's uniqueness, so
+    the error names the field that is actually bad (an empty id
+    beside a non-string id names the non-string; a duplicated
+    id beside a non-string names the non-string, not the
+    duplicate)."""
+    if not isinstance(beacon_ids, (list, tuple)):
         raise ValueError(
             "beacon_ids must be a non-empty list of beacon ids: "
             f"got {beacon_ids!r}")
     for beacon_id in beacon_ids:
-        if not isinstance(beacon_id, str) or not beacon_id:
+        if not isinstance(beacon_id, str):
+            raise ValueError(
+                f"beacon id must be a non-empty string: {beacon_id!r}")
+    if not beacon_ids:
+        raise ValueError(
+            "beacon_ids must be a non-empty list of beacon ids: "
+            f"got {beacon_ids!r}")
+    for beacon_id in beacon_ids:
+        if not beacon_id:
             raise ValueError(
                 f"beacon id must be a non-empty string: {beacon_id!r}")
     if len(set(beacon_ids)) != len(beacon_ids):
@@ -233,16 +248,34 @@ def _check_exact_keys(data, required, optional=(), label="dict"):
 
 
 class FingerprintMap:
-    """A radio map: one averaged RSSI vector per surveyed cell."""
+    """A radio map: one averaged RSSI vector per surveyed cell.
+
+    Re-audited in v0.169.0: ``beacon_ids`` is read-only and
+    hands back a copy. It used to be the map's own mutable
+    list, so appending a duplicate id (or replacing one with a
+    non-string) after construction desynchronised the ids from
+    every cell's sums/counts — ``locate`` then crashed with
+    IndexError and ``to_dict`` emitted a map ``from_dict``
+    rejects — instead of the map keeping the ids it was
+    validated with.
+    """
 
     def __init__(self, beacon_ids: list[str]):
-        self.beacon_ids = _check_beacon_ids(beacon_ids)
+        self._beacon_ids = tuple(_check_beacon_ids(beacon_ids))
         # cell -> (sums, counts): per-beacon RSSI sum and the number
         # of samples that actually heard that beacon, so a beacon
         # unheard at a cell is simply absent from its fingerprint
         # instead of being filled with a made-up value.
         self._cells: dict[tuple[float, float],
                           tuple[list[float], list[int]]] = {}
+
+    @property
+    def beacon_ids(self) -> list[str]:
+        """The beacon ids this map's fingerprints cover, in order.
+
+        A copy: mutating the returned list does not rewrite
+        the map (v0.169.0)."""
+        return list(self._beacon_ids)
 
     def add(self, point: tuple[float, float],
             observations: dict[str, float]) -> None:
@@ -496,25 +529,43 @@ class MultiFloorFingerprintMap:
         # a non-map value used to be stored verbatim and crash or
         # misclassify later, and one beacon id on two floors made
         # a single reading ambiguous.
-        if not isinstance(floor_maps, Mapping) or not floor_maps:
+        # Re-audited in v0.169.0, following the
+        # SwapEntry/ReplacementSchedule audit (v0.168.0): every
+        # floor's and map's type — and each map's own beacon
+        # ids, re-checked rather than taken on trust — is
+        # validated before the floor count, any map's emptiness
+        # or the cross-floor overlap, so the error names the
+        # field that is actually bad (an empty map beside a
+        # string floor names the floor; a duplicated beacon
+        # beside a non-map value names the value, not the
+        # duplicate).
+        if not isinstance(floor_maps, Mapping):
             raise ValueError(
                 "multi-floor fingerprinting needs at least one floor")
-        seen_ids: set[str] = set()
+        checked_ids = {}
         for floor, radio_map in floor_maps.items():
             _check_floor(floor)
             if not isinstance(radio_map, FingerprintMap):
                 raise ValueError(
                     f"floor {floor} map is not a FingerprintMap: "
                     f"{radio_map!r}")
+            checked_ids[floor] = _check_beacon_ids(
+                radio_map.beacon_ids)
+        # Then the count, emptiness and overlap.
+        if not floor_maps:
+            raise ValueError(
+                "multi-floor fingerprinting needs at least one floor")
+        seen_ids: set[str] = set()
+        for floor, radio_map in floor_maps.items():
             if len(radio_map) == 0:
                 raise ValueError(
                     f"floor {floor} has an empty fingerprint map")
-            overlap = seen_ids & set(radio_map.beacon_ids)
+            overlap = seen_ids & set(checked_ids[floor])
             if overlap:
                 raise ValueError(
                     f"beacon ids on more than one floor: "
                     f"{sorted(overlap)}")
-            seen_ids |= set(radio_map.beacon_ids)
+            seen_ids |= set(checked_ids[floor])
         self._maps = dict(floor_maps)
 
     @property
