@@ -1158,6 +1158,26 @@ to float. Loose shapes still construct: a whitespace id,
 zero thresholds, inf horizons on a beacon that does not
 drain, and list forecasts.
 
+The `SwapEntry` and `ReplacementSchedule` constructors got
+the same audit in v0.168.0: both were validated in v0.133.0,
+but the whole input was not checked first — an empty id
+beside a nan swap-by named the id, a negative swap-by beside
+a string horizon named the swap-by's sign, a reason that
+disagrees with the horizons beside a non-string status named
+the reason, no entries beside a nan deadline named the empty
+entries, and a duplicated beacon beside a string deadline
+named the duplicate, rather than the field that is actually
+bad — and the numbers did not normalise, so a hand-built
+entry or schedule carried ints where `replacement_schedule`
+emits floats. They now validate the whole input first and
+raise `ValueError` — every field's type and finiteness
+before the id's emptiness, signs, reason/status membership,
+the reason/swap/status relations, entry count, duplicate ids
+or soonest-swap order, a horizon or deadline too large to
+convert (`10**400`) included — and normalise the hours to
+float. Loose shapes still construct: a whitespace id, tie
+reasons, a never swap, and list entries.
+
 Use it as a library:
 
 ```python

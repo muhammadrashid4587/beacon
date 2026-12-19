@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .deployment import (DeploymentPlan, MIN_BEACONS_TO_TRIANGULATE,
-                         _check_beacon_id, _check_hours,
+                         _check_beacon_id, _hours_float,
                          _status_for)
 from .rssi import _check_finite_number
 
@@ -78,6 +78,9 @@ class SwapEntry:
     it), ``never`` exactly when every horizon is ``math.inf``,
     the swap no later than that milestone (lead time only pulls
     it earlier), and the status must agree with the horizons.
+
+    Re-audited in v0.168.0 — whole input first, numbers
+    normalise to float (see ``__post_init__``).
     """
 
     beacon_id: str
@@ -89,24 +92,62 @@ class SwapEntry:
     status: str
 
     def __post_init__(self):
-        _check_beacon_id(self.beacon_id)
-        _check_hours(self.swap_by_hours, "swap_by_hours")
+        # Re-audited in v0.168.0, following the
+        # BeaconForecast/DeploymentPlan audit (v0.167.0):
+        # every field's type and finiteness is checked before
+        # the id's emptiness, any sign, the reason/status
+        # membership or the reason/swap/status relations, so
+        # the error names the field that is actually bad (an
+        # empty id beside a nan swap-by names the swap-by; a
+        # negative swap-by beside a string horizon names the
+        # horizon; a reason that disagrees with the horizons
+        # beside a non-string status names the status), a
+        # horizon too large to convert (10**400) is a
+        # ValueError rather than OverflowError, and the hours
+        # normalise to float instead of ints riding in where
+        # replacement_schedule emits floats.
+        if not isinstance(self.beacon_id, str):
+            raise ValueError(
+                "beacon id must be a non-empty string: "
+                f"{self.beacon_id!r}")
+        swap_by = _hours_float(self.swap_by_hours, "swap_by_hours")
+        reasons = (REASON_DARK, REASON_LOSS, REASON_NOISE,
+                   REASON_NEVER)
+        if not isinstance(self.reason, str):
+            raise ValueError(
+                f"swap reason must be one of {reasons}: "
+                f"got {self.reason!r}")
+        hours = {}
         for label, value in (
                 ("hours_to_dark", self.hours_to_dark),
                 ("hours_to_rssi_loss_db",
                  self.hours_to_rssi_loss_db),
                 ("hours_to_extra_noise_db",
                  self.hours_to_extra_noise_db)):
-            _check_hours(value, label)
-        reasons = (REASON_DARK, REASON_LOSS, REASON_NOISE,
-                   REASON_NEVER)
+            hours[label] = _hours_float(value, label)
+        if not isinstance(self.status, str):
+            raise ValueError(
+                f"swap status must be one of {_STATUSES}: "
+                f"got {self.status!r}")
+        # Then the emptiness, signs, membership and relations.
+        _check_beacon_id(self.beacon_id)
+        if swap_by < 0:
+            raise ValueError(
+                "swap_by_hours must be hours from now, 0 or "
+                f"more, or inf for never: got {self.swap_by_hours!r}")
         if self.reason not in reasons:
             raise ValueError(
                 f"swap reason must be one of {reasons}: "
                 f"got {self.reason!r}")
-        expected = _reason_for(self.hours_to_dark,
-                               self.hours_to_rssi_loss_db,
-                               self.hours_to_extra_noise_db)
+        for label, value in hours.items():
+            if value < 0:
+                raise ValueError(
+                    f"{label} must be hours from now, 0 or "
+                    f"more, or inf for never: got "
+                    f"{getattr(self, label)!r}")
+        expected = _reason_for(hours["hours_to_dark"],
+                               hours["hours_to_rssi_loss_db"],
+                               hours["hours_to_extra_noise_db"])
         if self.reason != expected:
             raise ValueError(
                 f"reason {self.reason!r} disagrees with the "
@@ -115,16 +156,14 @@ class SwapEntry:
                 f"loss={self.hours_to_rssi_loss_db!r}, "
                 f"noise={self.hours_to_extra_noise_db!r}): "
                 f"expected {expected!r}")
-        soonest = min(self.hours_to_dark,
-                      self.hours_to_rssi_loss_db,
-                      self.hours_to_extra_noise_db)
+        soonest = min(hours.values())
         if math.isinf(soonest):
-            if not math.isinf(self.swap_by_hours):
+            if not math.isinf(swap_by):
                 raise ValueError(
                     "a beacon that never reaches a milestone "
                     "never needs a swap: swap_by_hours must be "
                     f"inf, got {self.swap_by_hours!r}")
-        elif self.swap_by_hours > soonest:
+        elif swap_by > soonest:
             raise ValueError(
                 f"swap_by_hours ({self.swap_by_hours!r}) cannot "
                 "fall after the soonest milestone "
@@ -135,12 +174,15 @@ class SwapEntry:
                 f"swap status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
         expected_status = _status_for(
-            self.hours_to_dark, self.hours_to_rssi_loss_db)
+            hours["hours_to_dark"], hours["hours_to_rssi_loss_db"])
         if self.status != expected_status:
             raise ValueError(
                 f"status {self.status!r} disagrees with the "
                 "horizons: expected "
                 f"{expected_status!r}")
+        object.__setattr__(self, "swap_by_hours", swap_by)
+        for label, value in hours.items():
+            object.__setattr__(self, label, value)
 
     def due_at(self, now: datetime | None = None) -> datetime | None:
         """The clock time the swap is due, or None when never.
@@ -198,21 +240,43 @@ class ReplacementSchedule:
     be the one the entries' own dark horizons imply — a
     duplicated beacon, an unsorted work order or a made-up
     deadline used to print as the ward's real schedule.
+    Re-audited in v0.168.0 — whole input first, the deadline
+    normalises to float (see ``__post_init__``).
     """
 
     entries: tuple[SwapEntry, ...]
     ward_deadline_hours: float
 
     def __post_init__(self):
-        if not isinstance(self.entries, (list, tuple)) \
-                or not self.entries:
+        # Re-audited in v0.168.0, following the
+        # BeaconForecast/DeploymentPlan audit (v0.167.0):
+        # every field's type and finiteness is checked before
+        # the entry count, duplicate ids, the soonest-swap
+        # order or the deadline's sign, so the error names
+        # the field that is actually bad (no entries beside a
+        # nan deadline names the deadline; a duplicated
+        # beacon beside a string deadline names the deadline;
+        # an unsorted schedule beside a huge-int deadline
+        # names the deadline, as a ValueError rather than
+        # OverflowError), and the deadline normalises to
+        # float instead of an int riding in where
+        # replacement_schedule emits a float.
+        if not isinstance(self.entries, (list, tuple)):
+            raise ValueError(
+                "replacement schedule needs at least one entry: "
+                f"got {self.entries!r}")
+        for entry in self.entries:
+            if not isinstance(entry, SwapEntry):
+                raise ValueError(f"not a SwapEntry: {entry!r}")
+        deadline = _hours_float(
+            self.ward_deadline_hours, "ward_deadline_hours")
+        # Then the count, duplicates, order and sign.
+        if not self.entries:
             raise ValueError(
                 "replacement schedule needs at least one entry: "
                 f"got {self.entries!r}")
         seen = set()
         for entry in self.entries:
-            if not isinstance(entry, SwapEntry):
-                raise ValueError(f"not a SwapEntry: {entry!r}")
             if entry.beacon_id in seen:
                 raise ValueError(
                     "replacement schedule has duplicate entries "
@@ -223,17 +287,21 @@ class ReplacementSchedule:
             raise ValueError(
                 "replacement schedule entries must be soonest "
                 f"swap first: got swap_by_hours {swap_hours}")
-        _check_hours(self.ward_deadline_hours,
-                     "ward_deadline_hours")
+        if deadline < 0:
+            raise ValueError(
+                "ward_deadline_hours must be hours from now, 0 "
+                "or more, or inf for never: got "
+                f"{self.ward_deadline_hours!r}")
         expected = _ward_deadline_hours(
             [e.hours_to_dark for e in self.entries])
-        if self.ward_deadline_hours != expected:
+        if deadline != expected:
             raise ValueError(
                 "ward_deadline_hours "
                 f"({self.ward_deadline_hours!r}) disagrees with "
                 "the entries' hours_to_dark: expected "
                 f"{expected!r}")
         object.__setattr__(self, "entries", tuple(self.entries))
+        object.__setattr__(self, "ward_deadline_hours", deadline)
 
     def to_dict(self) -> dict:
         """JSON-friendly form; a never-reached deadline is null."""
