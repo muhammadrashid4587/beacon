@@ -1053,6 +1053,25 @@ hours, a one-defined-cell summary whose mean equals its
 worst, and a whitespace limiting-beacon id (`Beacon` itself
 allows one).
 
+The `PlannerHeatmapSummary` constructor got the same audit
+in v0.163.0: it was validated in v0.135.0, but the whole
+input was not checked first — the counts were range-checked
+before every other field, so a nan horizon beside a zero
+grid named `n_cells` and negative hours beside a non-string
+earliest beacon named the hours, rather than the field that
+is actually bad — and numbers did not normalise, so a
+hand-built summary carried ints where
+`planner_heatmap_summary` emits floats. It now validates
+the whole input first and raises `ValueError` — every
+field's type and finiteness before the hours' sign,
+milestone membership, count ranges or the
+all-or-nothing/stable relations, an hours or point value
+too large to convert (`10**400`) included — and normalises
+numbers to float, the earliest point included. Loose shapes
+still construct: an all-stable summary, a degradation at 0
+hours, every milestone, and a whitespace earliest-beacon id
+(`Beacon` itself allows one).
+
 Use it as a library:
 
 ```python

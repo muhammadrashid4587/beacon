@@ -486,6 +486,10 @@ class PlannerHeatmapSummary:
     and ``earliest_milestone`` say why; all four are ``None``
     when no cell degrades at all. ``never_degrade_cells`` counts
     the stable cells, ``n_cells`` the grid size.
+
+    Validated at construction (v0.135.0); re-audited in
+    v0.163.0 — whole input first, numbers normalise to float
+    (see ``__post_init__``).
     """
 
     earliest_hours: float | None
@@ -500,6 +504,77 @@ class PlannerHeatmapSummary:
         # degradation is all-or-nothing and agrees with the
         # stable count — every cell stable means no earliest,
         # an earliest means at least one cell degrades.
+        # Re-audited in v0.163.0, following the
+        # HeatmapSummary/PlannerCell audit (v0.162.0): every
+        # field's type and finiteness is checked before the
+        # hours' sign, milestone membership, count ranges or
+        # the all-or-nothing/stable relations, so the error
+        # names the field that is actually bad (negative hours
+        # beside a non-string earliest beacon names the
+        # beacon; a nan horizon beside a zero grid names the
+        # horizon, not the count), and the numbers normalise
+        # to float, earliest_point included, instead of ints
+        # riding in where planner_heatmap_summary emits
+        # floats. An hours/point value too large to convert
+        # (10**400) is a ValueError via _finite_float, not an
+        # OverflowError.
+        hours = None
+        if self.earliest_hours is not None:
+            hours = _finite_float(self.earliest_hours,
+                                  "earliest_hours")
+        point = None
+        if self.earliest_point is not None:
+            checked = _check_point(self.earliest_point,
+                                   "earliest_point")
+            point = (_finite_float(checked[0],
+                                   "earliest_point x"),
+                     _finite_float(checked[1],
+                                   "earliest_point y"))
+        if (self.earliest_beacon is not None
+                and not isinstance(self.earliest_beacon, str)):
+            raise ValueError(
+                f"earliest_beacon must be a non-empty string: "
+                f"got {self.earliest_beacon!r}")
+        if (self.earliest_milestone is not None
+                and not isinstance(self.earliest_milestone, str)):
+            raise ValueError(
+                f"earliest_milestone must be one of "
+                f"{_MILESTONES}: got "
+                f"{self.earliest_milestone!r}")
+        for label, value in (("never_degrade_cells",
+                              self.never_degrade_cells),
+                             ("n_cells", self.n_cells)):
+            if (not isinstance(value, int)
+                    or isinstance(value, bool)):
+                raise ValueError(
+                    f"{label} must be an int: got {value!r}")
+        # Then the sign, presence, membership, count ranges
+        # and the relations.
+        if hours is not None and hours < 0:
+            raise ValueError(
+                f"earliest_hours must not be negative: got "
+                f"{self.earliest_hours!r}")
+        if hours is None:
+            if (point is not None
+                    or self.earliest_beacon is not None
+                    or self.earliest_milestone is not None):
+                raise ValueError(
+                    "no earliest degradation means no earliest "
+                    "point, beacon or milestone")
+        else:
+            if point is None:
+                raise ValueError(
+                    f"earliest_point must be an (x, y) pair: "
+                    f"got {self.earliest_point!r}")
+            if not self.earliest_beacon:
+                raise ValueError(
+                    f"earliest_beacon must be a non-empty "
+                    f"string: got {self.earliest_beacon!r}")
+            if self.earliest_milestone not in _MILESTONES:
+                raise ValueError(
+                    f"earliest_milestone must be one of "
+                    f"{_MILESTONES}: got "
+                    f"{self.earliest_milestone!r}")
         _check_count(self.n_cells, "n_cells", 1)
         _check_count(
             self.never_degrade_cells, "never_degrade_cells", 0)
@@ -508,42 +583,20 @@ class PlannerHeatmapSummary:
                 f"never_degrade_cells "
                 f"({self.never_degrade_cells}) cannot exceed "
                 f"n_cells ({self.n_cells})")
-        if self.earliest_hours is None:
-            if (self.earliest_point is not None
-                    or self.earliest_beacon is not None
-                    or self.earliest_milestone is not None):
-                raise ValueError(
-                    "no earliest degradation means no earliest "
-                    "point, beacon or milestone")
+        if hours is None:
             if self.never_degrade_cells != self.n_cells:
                 raise ValueError(
                     "with no earliest degradation every cell is "
                     f"stable: never_degrade_cells "
                     f"({self.never_degrade_cells}) must equal "
                     f"n_cells ({self.n_cells})")
-            return
-        _check_finite_number(self.earliest_hours, "earliest_hours")
-        if self.earliest_hours < 0:
-            raise ValueError(
-                f"earliest_hours must not be negative: got "
-                f"{self.earliest_hours!r}")
-        object.__setattr__(
-            self, "earliest_point",
-            _check_point(self.earliest_point, "earliest_point"))
-        if (not isinstance(self.earliest_beacon, str)
-                or not self.earliest_beacon):
-            raise ValueError(
-                f"earliest_beacon must be a non-empty string: "
-                f"got {self.earliest_beacon!r}")
-        if self.earliest_milestone not in _MILESTONES:
-            raise ValueError(
-                f"earliest_milestone must be one of "
-                f"{_MILESTONES}: got {self.earliest_milestone!r}")
-        if self.never_degrade_cells == self.n_cells:
+        elif self.never_degrade_cells == self.n_cells:
             raise ValueError(
                 "an earliest degradation means at least one cell "
                 "degrades, so never_degrade_cells cannot equal "
                 "n_cells")
+        object.__setattr__(self, "earliest_hours", hours)
+        object.__setattr__(self, "earliest_point", point)
 
 
 def _earliest_milestone(forecast: BeaconForecast
