@@ -796,6 +796,22 @@ while int inputs, the sub-0.1 m clamp and a distance below
 the smallest subnormal underflowing to 0.0 still behave as
 before.
 
+
+Calibration got the same treatment in v0.151.0: the samples
+were already validated, but the `fit_path_loss` /
+`calibrate_beacon` arithmetic ran unscaled, so a flat survey
+at a huge RSSI overflowed the mean and raised a plain
+overflow error — crashing `calibrate_survey` instead of
+leaving that beacon unchanged — a representable huge fit was
+rejected the same way, a negative distance was reported
+before a later nan sample was looked at, and a sample across
+the float range from its beacon leaked an inf distance. The
+fit now validates every sample whole before any sign check,
+runs the least squares scaled by a power of two, and derives
+an overflowing distance in log space, so a flat or rising
+RSSI is unfittable at any magnitude and representable
+extremes fit.
+
 Use it as a library:
 
 ```python
