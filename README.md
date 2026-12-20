@@ -1220,6 +1220,24 @@ to float. Loose shapes still construct: a zero-drain model
 with a zero cutoff, a whitespace beacon id, a never forecast
 contradicted by an early alarm, and a pending check.
 
+The `BatteryTelemetry` and `ForecastFlag` constructors got
+the same audit in v0.171.0: `BatteryTelemetry` was audited in
+v0.152.0 and `ForecastFlag` in v0.155.0, but the telemetry's
+numbers did not normalise, so a hand-built telemetry carried
+ints where the defaults carry floats, and the flag deferred
+nan hours to its range pass, so an empty beacon beside nan
+hours named the beacon and a bogus milestone beside a nan
+horizon named the milestone, rather than the field that is
+actually bad. They now validate the whole input first and
+raise `ValueError` — every field's type and finiteness, nan
+hours included (+inf, never, stays legitimate), before
+emptiness, membership, signs, ranges or relations, a huge
+int included — and normalise the numbers to float. Loose
+shapes still construct: a silent telemetry with a quantum
+above the whole range, a whitespace beacon id, a never
+flag, and horizons elapsed time floored at zero under the
+plan-time status.
+
 Use it as a library:
 
 ```python

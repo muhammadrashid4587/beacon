@@ -73,7 +73,8 @@ from dataclasses import dataclass, replace
 
 from .battery import BatteryModel
 from .beacon import Beacon
-from .deployment import DeploymentPlan, plan_deployment
+from .deployment import (DeploymentPlan, _hours_float,
+                         plan_deployment)
 from .drift import (DriftAlarm, DriftClassification, DriftMonitor,
                     RewalkConfirmation, _check_battery,
                     _check_finite_number, _check_rssi,
@@ -180,27 +181,6 @@ DRIFT_CONSENSUS_SETTLE_STEPS = DRIFT_CONSENSUS_WINDOW * 3 // 4
 # milestone floored at zero need not win the tie it now sits in.
 
 
-def _check_flag_hours_type(value, label: str) -> float:
-    """One forecast hour count's type, as a float.
-
-    Bool/string/None and an int too large to convert are type
-    errors named here; nan, a negative count and -inf are
-    range errors checked only once the whole flag's types are
-    known, and +inf (never) is a legitimate horizon.
-    """
-    if (not isinstance(value, (int, float))
-            or isinstance(value, bool)):
-        raise ValueError(
-            f"{label} must be hours from now, 0 or more, or inf "
-            f"for never: got {value!r}")
-    try:
-        return float(value)
-    except OverflowError:
-        raise ValueError(
-            f"{label} must be hours from now, 0 or more, or inf "
-            f"for never: got {value!r}") from None
-
-
 @dataclass(frozen=True)
 class ExcludedBeacon:
     """A beacon left out of a live position, and why.
@@ -259,6 +239,8 @@ class ForecastFlag:
     every horizon is inf. The status is not checked against
     the horizons: it is the plan-time status, and elapsed time
     floors the horizons at zero without rewriting it.
+    Re-audited in v0.171.0 — whole input first, nan hours
+    included (see ``__post_init__``).
     """
 
     beacon_id: str
@@ -273,6 +255,17 @@ class ForecastFlag:
         # Whole input first: every field's type, in declaration
         # order, before any range, membership or consistency
         # check below.
+        # Re-audited in v0.171.0, following the
+        # BatteryModel/ForecastCheck audit (v0.170.0): the type
+        # pass ran whole, but nan hours were deferred to the
+        # range pass, so an empty beacon beside nan hours named
+        # the beacon and a bogus milestone beside a nan horizon
+        # named the milestone, rather than the field that is
+        # actually bad. _hours_float (the shared horizon check
+        # the deployment/schedule audits use) rejects nan in
+        # this pass, at its field's position, while +inf
+        # (never) stays legitimate and the sign stays a
+        # second-pass check.
         if not isinstance(self.beacon_id, str):
             raise ValueError(
                 "forecast flag beacon_id must be a non-empty "
@@ -281,13 +274,13 @@ class ForecastFlag:
             raise ValueError(
                 "forecast flag milestone must be a string: "
                 f"got {self.milestone!r}")
-        hours = _check_flag_hours_type(self.hours, "hours")
+        hours = _hours_float(self.hours, "hours")
         if not isinstance(self.status, str):
             raise ValueError(
                 "forecast flag status must be a string: "
                 f"got {self.status!r}")
         horizons = tuple(
-            _check_flag_hours_type(value, label)
+            _hours_float(value, label)
             for label, value in (
                 ("hours_to_dark", self.hours_to_dark),
                 ("hours_to_rssi_loss_db",
@@ -309,7 +302,7 @@ class ForecastFlag:
         for label, value in (("hours", hours),) + tuple(zip(
                 ("hours_to_dark", "hours_to_rssi_loss_db",
                  "hours_to_extra_noise_db"), horizons)):
-            if math.isnan(value) or value < 0.0:
+            if value < 0.0:  # -inf included; nan already out
                 raise ValueError(
                     f"{label} must be hours from now, 0 or "
                     f"more, or inf for never: got {value!r}")

@@ -196,6 +196,9 @@ class BatteryTelemetry:
     the walk does not cancel, and no parameter here pretends
     otherwise — that failure is measured in the README notes,
     not modelled away.
+
+    Re-audited in v0.171.0 — the numbers normalise to float
+    (see ``__post_init__``).
     """
 
     noise: float = 0.02
@@ -212,6 +215,12 @@ class BatteryTelemetry:
         # reported 0.0 for every level, a bool noise/quantum read
         # as 1.0, a string crashed with TypeError, and an int too
         # large to convert crashed report() with OverflowError.
+        # Re-audited in v0.171.0, following the
+        # BatteryModel/ForecastCheck audit (v0.170.0): the
+        # type/finiteness pass already ran whole before any
+        # range, but the numbers did not normalise, so a
+        # hand-built telemetry carried ints where the defaults
+        # carry floats.
         noise = _finite_float(self.noise, "noise")
         quantum = _finite_float(self.quantum, "quantum")
         dropout = _finite_float(self.dropout, "dropout")
@@ -224,6 +233,9 @@ class BatteryTelemetry:
         if not 0.0 <= dropout < 1.0:
             raise ValueError(
                 f"dropout must be in [0, 1): got {self.dropout!r}")
+        object.__setattr__(self, "noise", noise)
+        object.__setattr__(self, "quantum", quantum)
+        object.__setattr__(self, "dropout", dropout)
 
     def report(self, level: float,
                rng: random.Random) -> float | None:

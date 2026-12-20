@@ -96,11 +96,15 @@ class ForecastFlagAuditTest(unittest.TestCase):
             _flag(status="fine")
 
     def test_whole_constructor_checked_before_ranges(self):
-        # A non-string status beside nan hours names the
-        # status; a bad horizon type beside an unknown
-        # milestone names the horizon.
+        # A non-string status beside a bad horizon type names
+        # the status (field order in the type pass; nan hours
+        # joined that pass in v0.171.0, so nan beside a
+        # non-string status now names the hours — see
+        # test_battery_telemetry_forecast_flag_input_audit.py);
+        # a bad horizon type beside an unknown milestone names
+        # the horizon.
         with self.assertRaisesRegex(ValueError, "status"):
-            _flag(hours=math.nan, status=7)
+            _flag(hours_to_dark="19", status=7)
         with self.assertRaisesRegex(
                 ValueError, "hours_to_dark"):
             _flag(milestone="soon", hours_to_dark="19")
