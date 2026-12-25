@@ -477,6 +477,7 @@ from .beacon import Beacon
 from .filter import MEASURED_MEASUREMENT_NOISE_M, KalmanFilter
 from .health import DEFAULT_DRIFT_THRESHOLD_DB
 from .rssi import (_check_finite_number, _check_rssi, _finite_float,
+                   _plain_str,
                    distance_to_rssi, rssi_to_distance)
 from .trilateration import trilaterate
 from .uncertainty import ellipse_rms_sigma, estimate_uncertainty
@@ -1556,7 +1557,9 @@ class DriftAlarm:
     not a status the monitor can report. The residual's size
     is not gated here: ``DriftMonitor.status`` reports it
     inside the alarm threshold too, and only ``alarm`` applies
-    the threshold.
+    the threshold. Re-audited in v0.172.0 — every field
+    normalises to its plain builtin type (see
+    ``__post_init__``).
     """
 
     id: str
@@ -1578,15 +1581,32 @@ class DriftAlarm:
             raise ValueError(
                 "drift alarm samples must be an int: "
                 f"got {self.samples!r}")
-        if not self.id:
+        # Re-audited in v0.172.0, following the
+        # BatteryTelemetry/ForecastFlag audit (v0.171.0): the
+        # id and sample count did not normalise, and subclasses
+        # can lie about the checks — an empty id whose
+        # __bool__ returns True constructed, as did a
+        # zero-sample count whose __lt__ returns False, while
+        # a float-subclass residual whose __float__ returns
+        # nan was stored as nan (``_finite_float`` now reads
+        # the carried value). Emptiness and the count's range
+        # are read on the plain str/int each field carries —
+        # ``int.__int__``, since ``int(value)`` would call the
+        # subclass's own ``__int__`` — and the plain values
+        # are what is stored.
+        plain_id = _plain_str(self.id)
+        plain_samples = int.__int__(self.samples)
+        if not plain_id:
             raise ValueError(
                 "drift alarm id must be a non-empty string: "
-                f"got {self.id!r}")
-        if self.samples < 1:
+                f"got {plain_id!r}")
+        if plain_samples < 1:
             raise ValueError(
                 "drift alarm samples must be at least 1: "
-                f"got {self.samples!r}")
+                f"got {plain_samples!r}")
+        object.__setattr__(self, "id", plain_id)
         object.__setattr__(self, "mean_residual_db", mean)
+        object.__setattr__(self, "samples", plain_samples)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output and dashboards."""

@@ -41,21 +41,45 @@ MIN_DISTANCE_M = 0.1
 
 
 def _finite_float(value, label: str) -> float:
-    """One finite number, returned as a float. A bool is not a
-    number here, and an int too large to convert is rejected
-    rather than crashing with OverflowError."""
+    """One finite number, returned as a plain float. A bool is
+    not a number here, and an int too large to convert is
+    rejected rather than crashing with OverflowError.
+
+    The conversion bypasses subclass overrides (re-audited in
+    v0.172.0): a float subclass whose ``__float__`` returns nan
+    used to pass the finiteness check on its real value and
+    then store the nan ``float(value)`` handed back, and an
+    int subclass could likewise report a different number
+    than the one it carries. ``float.__float__`` /
+    ``int.__int__`` read the carried value, so what is checked
+    is what is stored."""
     if (not isinstance(value, (int, float))
             or isinstance(value, bool)):
         raise ValueError(
             f"{label} must be a finite number: got {value!r}")
     try:
-        finite = math.isfinite(value)
-    except OverflowError:
-        finite = False
-    if not finite:
+        plain = (float.__float__(value)
+                 if isinstance(value, float)
+                 else float(int.__int__(value)))
+    except OverflowError:  # an int too large to convert
+        plain = math.inf
+    if not math.isfinite(plain):
         raise ValueError(
             f"{label} must be a finite number: got {value!r}")
-    return float(value)
+    return plain
+
+
+def _plain_str(value: str) -> str:
+    """A string field's carried text, as a plain ``str``.
+
+    Bypasses subclass overrides (v0.172.0): a ``str`` subclass
+    can lie about its truthiness, so an empty id whose
+    ``__bool__`` returns True used to construct, and one whose
+    ``__bool__`` returns False was rejected though non-empty.
+    Slicing through ``str.__getitem__`` hands back the actual
+    characters as a plain ``str``, so emptiness, equality and
+    hashing all read the text that is really there."""
+    return str.__getitem__(value, slice(None))
 
 
 def _check_model_inputs(first, first_label, rssi_at_1m,

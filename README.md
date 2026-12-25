@@ -1238,6 +1238,23 @@ above the whole range, a whitespace beacon id, a never
 flag, and horizons elapsed time floored at zero under the
 plan-time status.
 
+The `ExcludedBeacon` and `DriftAlarm` constructors got the
+same audit in v0.172.0: both were audited in v0.155.0 and
+already checked the whole input first, but their fields did
+not normalise to plain builtin types, and subclasses can lie
+about the checks — an empty id or reason whose `__bool__`
+returns True constructed, breaking the non-empty invariant,
+a zero-sample count whose `__lt__` returns False constructed
+too, and a float-subclass residual whose `__float__` returns
+nan passed the finiteness check on its real value and was
+stored as nan. They now normalise every field to plain
+`str`/`float`/`int`, reading the carried value rather than
+the subclass's override, and read emptiness and ranges on
+the plain values, still raising `ValueError` with the whole
+input checked first, a huge residual included. Loose shapes
+still construct: a whitespace id, a small in-threshold
+residual, and a single sample.
+
 Use it as a library:
 
 ```python

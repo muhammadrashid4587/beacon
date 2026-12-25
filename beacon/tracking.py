@@ -80,7 +80,7 @@ from .drift import (DriftAlarm, DriftClassification, DriftMonitor,
                     _check_finite_number, _check_rssi,
                     confirm_battery_sag)
 from .engine import PositioningEngine
-from .rssi import _finite_float, distance_to_rssi
+from .rssi import _finite_float, _plain_str, distance_to_rssi
 from .schedule import (REASON_DARK, REASON_LOSS, REASON_NEVER, REASON_NOISE)
 from .simulate import rectangular_walk, simulate_walk
 from .uncertainty import PositionUncertainty
@@ -191,25 +191,42 @@ class ExcludedBeacon:
     ``"no reading for 12.0s (dark after 10.0s)"``.
 
     Validated at construction (v0.155.0): both fields must be
-    non-empty strings.
+    non-empty strings. Re-audited in v0.172.0 — both fields
+    normalise to plain ``str`` (see ``__post_init__``).
     """
 
     id: str
     reason: str
 
     def __post_init__(self) -> None:
+        # Whole input first: both fields' types before either
+        # field's emptiness, so a non-string reason beside an
+        # empty id names the reason.
         for label, value in (("id", self.id),
                              ("reason", self.reason)):
             if not isinstance(value, str):
                 raise ValueError(
                     f"excluded beacon {label} must be a "
                     f"non-empty string: got {value!r}")
-        for label, value in (("id", self.id),
-                             ("reason", self.reason)):
+        # Re-audited in v0.172.0, following the
+        # BatteryTelemetry/ForecastFlag audit (v0.171.0): the
+        # fields did not normalise, and a str subclass can lie
+        # about its truthiness — an empty id or reason whose
+        # __bool__ returns True constructed, breaking the
+        # non-empty invariant, while a non-empty one whose
+        # __bool__ returns False was rejected. Emptiness is
+        # now read on the plain str each field carries, and
+        # the plain str is what is stored.
+        plain = {label: _plain_str(value)
+                 for label, value in (("id", self.id),
+                                      ("reason", self.reason))}
+        for label, value in plain.items():
             if not value:
                 raise ValueError(
                     f"excluded beacon {label} must be a "
                     f"non-empty string: got {value!r}")
+        for label, value in plain.items():
+            object.__setattr__(self, label, value)
 
     def to_dict(self) -> dict:
         """JSON-friendly form, for the stream output and dashboards."""
