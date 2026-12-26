@@ -474,44 +474,71 @@ def drift_alerts(alarms: tuple[DriftAlarm, ...]) -> tuple[str, ...]:
 # their own constructors' business.
 
 
+def _plain_container(value, message: str) -> tuple:
+    """A list/tuple field's carried entries, as a plain tuple.
+
+    Slicing through the builtin ``__getitem__`` (v0.173.0)
+    bypasses a subclass's ``__iter__``/``__len__`` overrides,
+    so what is checked is what is stored, and a caller's list
+    is copied rather than aliased."""
+    if isinstance(value, tuple):
+        return tuple.__getitem__(value, slice(None))
+    if isinstance(value, list):
+        return tuple(list.__getitem__(value, slice(None)))
+    raise ValueError(f"{message}: got {value!r}")
+
+
 def _check_id_tuple(value, label: str) -> tuple[str, ...]:
-    if not isinstance(value, (list, tuple)):
-        raise ValueError(
-            f"{label} must be a tuple of beacon ids: "
-            f"got {value!r}")
-    for entry in value:
-        if not isinstance(entry, str) or not entry:
+    # Type only, entries normalised to plain str; emptiness is
+    # the caller's second pass, once the whole input's types
+    # are known (v0.173.0).
+    entries = _plain_container(
+        value, f"{label} must be a tuple of beacon ids")
+    plain = []
+    for entry in entries:
+        if not isinstance(entry, str):
             raise ValueError(
                 f"{label} entries must be non-empty beacon "
                 f"ids: got {entry!r}")
-    return tuple(value)
+        plain.append(_plain_str(entry))
+    return tuple(plain)
 
 
 def _check_typed_tuple(value, label: str, entry_type) -> tuple:
-    if not isinstance(value, (list, tuple)) or not all(
-            isinstance(entry, entry_type) for entry in value):
+    entries = _plain_container(
+        value, f"{label} must be a tuple of "
+               f"{entry_type.__name__}")
+    if not all(isinstance(entry, entry_type)
+               for entry in entries):
         raise ValueError(
             f"{label} must be a tuple of "
             f"{entry_type.__name__}: got {value!r}")
-    return tuple(value)
+    return entries
 
 
 def _check_text_tuple(value, label: str) -> tuple[str, ...]:
-    if not isinstance(value, (list, tuple)):
-        raise ValueError(
-            f"{label} must be a tuple of strings: got {value!r}")
-    for entry in value:
-        if not isinstance(entry, str) or not entry:
+    # Type only, as _check_id_tuple; emptiness second pass.
+    entries = _plain_container(
+        value, f"{label} must be a tuple of strings")
+    plain = []
+    for entry in entries:
+        if not isinstance(entry, str):
             raise ValueError(
                 f"{label} entries must be non-empty strings: "
                 f"got {entry!r}")
-    return tuple(value)
+        plain.append(_plain_str(entry))
+    return tuple(plain)
 
 
 def _check_no_duplicates(ids, label: str) -> None:
-    # repr keys, as in the export audit: a nested id of an
-    # unhashable type must raise ValueError here, not TypeError.
-    seen = [repr(beacon_id) for beacon_id in ids]
+    # Plain-text keys for strings (v0.173.0): a nested id
+    # whose __repr__ lies must not hide a duplicate, nor
+    # invent one. Repr keys otherwise, as in the export
+    # audit: a nested id of an unhashable type must raise
+    # ValueError here, not TypeError.
+    seen = [_plain_str(beacon_id)
+            if isinstance(beacon_id, str) else repr(beacon_id)
+            for beacon_id in ids]
     if len(set(seen)) != len(seen):
         raise ValueError(f"{label} has duplicates: {ids!r}")
 
@@ -580,6 +607,8 @@ class LivePosition:
     their stated entry types
     (lists are accepted and copied to tuples, so the frozen
     position cannot be rewritten through the caller's list).
+    Re-audited in v0.173.0 — every field normalises to its
+    plain builtin type (see ``__post_init__``).
     """
 
     t: float
@@ -600,9 +629,25 @@ class LivePosition:
 
     def __post_init__(self) -> None:
         # Whole input first: every field's type and finiteness,
-        # in declaration order, before any range or consistency
-        # check below — a bad ``heard`` beside an out-of-range
-        # confidence names ``heard``, not the range.
+        # in declaration order, before any emptiness, range or
+        # consistency check below — a bad ``heard`` beside an
+        # out-of-range confidence names ``heard``, not the
+        # range, and an empty heard id beside a bad excluded
+        # entry names the excluded entry.
+        # Re-audited in v0.173.0, following the
+        # ExcludedBeacon/DriftAlarm audit (v0.172.0): the floor
+        # and the text entries did not normalise, and
+        # subclasses can lie about the checks — an empty heard
+        # id, battery id or alert whose __bool__ returns True
+        # constructed, a duplicate heard id whose __repr__
+        # lies hid from the duplicate check, and a falsy
+        # non-empty entry was rejected — and emptiness was
+        # read inside the tuple checks, before later fields'
+        # types. Emptiness, ranges and duplicates are now
+        # read on the plain str/int/float/container each field
+        # carries (``int.__int__`` for the floor, since
+        # ``int(value)`` would call the subclass's own
+        # ``__int__``), and the plain values are stored.
         t = _finite_float(self.t, "t")
         x = _finite_float(self.x, "x")
         y = _finite_float(self.y, "y")
@@ -610,6 +655,7 @@ class LivePosition:
                 self.floor, bool):
             raise ValueError(
                 f"floor must be an int: got {self.floor!r}")
+        floor = int.__int__(self.floor)
         confidence = _finite_float(
             self.floor_confidence, "floor_confidence")
         if self.uncertainty is not None and not isinstance(
@@ -620,32 +666,38 @@ class LivePosition:
         heard = _check_id_tuple(self.heard, "heard")
         excluded = _check_typed_tuple(
             self.excluded, "excluded", ExcludedBeacon)
+        excluded_text = []
         for entry in excluded:
-            if not isinstance(entry.id, str) or not entry.id:
+            if not isinstance(entry.id, str):
                 raise ValueError(
                     "excluded entries must name a non-empty "
                     f"beacon id: got {entry.id!r}")
-            if not isinstance(entry.reason, str) \
-                    or not entry.reason:
+            if not isinstance(entry.reason, str):
                 raise ValueError(
                     "excluded entries must carry a non-empty "
                     f"reason: got {entry.reason!r}")
-        if not isinstance(self.battery, (list, tuple)):
-            raise ValueError(
-                "battery must be a tuple of (beacon id, level) "
-                f"pairs: got {self.battery!r}")
+            excluded_text.append((_plain_str(entry.id),
+                                  _plain_str(entry.reason)))
+        battery_entries = _plain_container(
+            self.battery,
+            "battery must be a tuple of (beacon id, level) "
+            "pairs")
         battery = []
-        for pair in self.battery:
-            if not isinstance(pair, (list, tuple)) \
-                    or len(pair) != 2:
+        for pair in battery_entries:
+            pair = _plain_container(
+                pair,
+                "battery must be a tuple of (beacon id, "
+                "level) pairs")
+            if len(pair) != 2:
                 raise ValueError(
                     "battery must be a tuple of (beacon id, "
                     f"level) pairs: got {self.battery!r}")
             beacon_id, level = pair
-            if not isinstance(beacon_id, str) or not beacon_id:
+            if not isinstance(beacon_id, str):
                 raise ValueError(
                     "battery entries must name a non-empty "
                     f"beacon id: got {beacon_id!r}")
+            beacon_id = _plain_str(beacon_id)
             battery.append((beacon_id, _finite_float(
                 level, f"battery level for beacon "
                        f"{beacon_id!r}")))
@@ -664,12 +716,40 @@ class LivePosition:
         rewalk_confirmations = _check_typed_tuple(
             self.rewalk_confirmations, "rewalk_confirmations",
             RewalkConfirmation)
-        # Ranges and consistency, once the whole input is known
-        # to be the right shape.
+        # Emptiness, ranges and consistency, once the whole
+        # input is known to be the right shape, on plain
+        # values.
+        for entry in heard:
+            if not entry:
+                raise ValueError(
+                    "heard entries must be non-empty beacon "
+                    f"ids: got {entry!r}")
+        for beacon_id, reason in excluded_text:
+            if not beacon_id:
+                raise ValueError(
+                    "excluded entries must name a non-empty "
+                    f"beacon id: got {beacon_id!r}")
+            if not reason:
+                raise ValueError(
+                    "excluded entries must carry a non-empty "
+                    f"reason: got {reason!r}")
+        for beacon_id, _level in battery:
+            if not beacon_id:
+                raise ValueError(
+                    "battery entries must name a non-empty "
+                    f"beacon id: got {beacon_id!r}")
+        for label, alerts in (
+                ("forecast_alerts", forecast_alerts),
+                ("drift_alerts", drift_alerts)):
+            for entry in alerts:
+                if not entry:
+                    raise ValueError(
+                        f"{label} entries must be non-empty "
+                        f"strings: got {entry!r}")
         if not 0.0 <= confidence <= 1.0:
             raise ValueError(
                 f"floor_confidence must be in [0, 1]: "
-                f"got {self.floor_confidence!r}")
+                f"got {confidence!r}")
         for beacon_id, level in battery:
             if not 0.0 <= level <= 1.0:
                 raise ValueError(
@@ -677,7 +757,8 @@ class LivePosition:
                     f"got {level!r} for beacon {beacon_id!r}")
         _check_no_duplicates(heard, "heard")
         _check_no_duplicates(
-            [entry.id for entry in excluded], "excluded")
+            [beacon_id for beacon_id, _ in excluded_text],
+            "excluded")
         _check_no_duplicates(
             [beacon_id for beacon_id, _ in battery], "battery")
         _check_no_duplicates(
@@ -699,6 +780,7 @@ class LivePosition:
         object.__setattr__(self, "t", t)
         object.__setattr__(self, "x", x)
         object.__setattr__(self, "y", y)
+        object.__setattr__(self, "floor", floor)
         object.__setattr__(self, "floor_confidence", confidence)
         object.__setattr__(self, "heard", heard)
         object.__setattr__(self, "excluded", excluded)

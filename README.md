@@ -1255,6 +1255,30 @@ input checked first, a huge residual included. Loose shapes
 still construct: a whitespace id, a small in-threshold
 residual, and a single sample.
 
+The `DriftClassification` and `LivePosition` constructors
+got the same audit in v0.173.0: both were audited in
+v0.156.0 and v0.154.0, but their text, floor and count
+fields did not normalise to plain builtin types, and
+subclasses can lie about the checks — an empty id, reason,
+heard id, battery id or alert whose `__bool__` returns
+True constructed, a bogus verdict whose `__eq__` returns
+True passed membership, negative counts and a reversed
+battery-report sequence span whose `__lt__` returns False
+constructed, and a duplicate heard id whose `__repr__`
+lies hid from the duplicate check — and `LivePosition`
+read emptiness inside its tuple checks, before later
+fields' types, so an empty heard id beside a bad excluded
+entry named the heard id rather than the field that is
+actually bad. They now normalise every field to plain
+`str`/`int`/`float`/tuple, reading the carried value
+rather than the subclass's override, and read emptiness,
+membership, ranges, duplicates and the sequence span on
+the plain values, still raising `ValueError` with the
+whole input checked first, nan and a huge int included.
+Loose shapes still construct: a whitespace id, a basement
+floor, a zero-sample unheard verdict, a beacon heard and
+excluded at once, and battery/confidence boundary values.
+
 Use it as a library:
 
 ```python

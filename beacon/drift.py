@@ -1741,7 +1741,9 @@ class DriftClassification:
     with few pairs, telemetry without a report count, or a
     long history shorter than the window, and the monitor's
     own shapes are the loose kind the re-walk confirmation
-    already accepts.
+    already accepts. Re-audited in v0.173.0 — every field
+    normalises to its plain builtin type (see
+    ``__post_init__``).
     """
 
     id: str
@@ -1777,23 +1779,42 @@ class DriftClassification:
         # Whole input first: every field's type and finiteness
         # before any emptiness, verdict membership or range, so
         # a nan peer excess beside an empty id names the excess.
+        # Re-audited in v0.173.0, following the
+        # ExcludedBeacon/DriftAlarm audit (v0.172.0): the text,
+        # floor and counts did not normalise, and subclasses
+        # can lie about the checks — an empty id or reason
+        # whose __bool__ returns True constructed, a bogus
+        # verdict whose __eq__ returns True passed membership,
+        # a negative count whose __lt__ returns False
+        # constructed, and a reversed report sequence span
+        # likewise, while a falsy non-empty id was rejected.
+        # Emptiness, membership, ranges and the sequence span
+        # are now read on the plain str/int each field carries
+        # (``int.__int__``, since ``int(value)`` would call the
+        # subclass's own ``__int__``), the numbers already
+        # normalise through ``_finite_float``, and the plain
+        # values are what is stored.
+        text = {}
         for field in ("id", "verdict", "reason"):
             value = getattr(self, field)
             if not isinstance(value, str):
                 raise ValueError(
                     f"drift classification {field} must be a "
                     f"non-empty string: got {value!r}")
+            text[field] = _plain_str(value)
         if (not isinstance(self.floor, int)
                 or isinstance(self.floor, bool)):
             raise ValueError(
                 "drift classification floor must be an int: "
                 f"got {self.floor!r}")
+        floor = int.__int__(self.floor)
         numbers = {}
         for field in ("mean_residual_db", "residual_std_db",
                       "time_slope_db_per_step",
                       "time_correlation"):
             numbers[field] = _finite_float(
                 getattr(self, field), field)
+        counts = {}
         for field in ("revisit_pairs", "samples"):
             value = getattr(self, field)
             if (not isinstance(value, int)
@@ -1801,6 +1822,7 @@ class DriftClassification:
                 raise ValueError(
                     f"drift classification {field} must be an "
                     f"int of at least 0: got {value!r}")
+            counts[field] = int.__int__(value)
         for field in ("revisit_delta_db", "level_drop_db",
                       "level_drop_se_db", "late_decline_db",
                       "spread_growth_db",
@@ -1820,23 +1842,23 @@ class DriftClassification:
                       "battery_report_first_seq",
                       "battery_report_last_seq"):
             value = getattr(self, field)
-            if value is not None and (
-                    not isinstance(value, int)
-                    or isinstance(value, bool)):
-                raise ValueError(
-                    f"drift classification {field} must be an "
-                    f"int of at least 0: got {value!r}")
-        # Then emptiness, membership and ranges.
+            if value is not None:
+                if (not isinstance(value, int)
+                        or isinstance(value, bool)):
+                    raise ValueError(
+                        f"drift classification {field} must be "
+                        f"an int of at least 0: got {value!r}")
+                counts[field] = int.__int__(value)
+        # Then emptiness, membership and ranges, on plain values.
         for field in ("id", "reason"):
-            if not getattr(self, field):
+            if not text[field]:
                 raise ValueError(
                     f"drift classification {field} must be a "
-                    f"non-empty string: "
-                    f"got {getattr(self, field)!r}")
-        if self.verdict not in VERDICTS:
+                    f"non-empty string: got {text[field]!r}")
+        if text["verdict"] not in VERDICTS:
             raise ValueError(
                 "drift classification verdict must be one of "
-                f"{VERDICTS}: got {self.verdict!r}")
+                f"{VERDICTS}: got {text['verdict']!r}")
         for field in ("residual_std_db", "level_drop_se_db",
                       "first_third_spread_db", "window_span_m",
                       "detrended_residual_std_db",
@@ -1844,34 +1866,34 @@ class DriftClassification:
             if field in numbers and numbers[field] < 0:
                 raise ValueError(
                     f"{field} must not be negative: "
-                    f"got {getattr(self, field)!r}")
+                    f"got {numbers[field]!r}")
         for field in ("time_correlation",
                       "residual_distance_correlation"):
             if field in numbers and not (
                     -1.0 <= numbers[field] <= 1.0):
                 raise ValueError(
                     f"{field} must be in [-1.0, 1.0]: "
-                    f"got {getattr(self, field)!r}")
-        for field in ("revisit_pairs", "samples",
-                      "long_history_readings",
-                      "battery_report_count",
-                      "battery_report_first_seq",
-                      "battery_report_last_seq"):
-            value = getattr(self, field)
-            if value is not None and value < 0:
+                    f"got {numbers[field]!r}")
+        for field, value in counts.items():
+            if value < 0:
                 raise ValueError(
                     f"drift classification {field} must be an "
                     f"int of at least 0: got {value!r}")
-        if (self.battery_report_first_seq is not None
-                and self.battery_report_last_seq is not None
-                and self.battery_report_last_seq
-                < self.battery_report_first_seq):
+        first_seq = counts.get("battery_report_first_seq")
+        last_seq = counts.get("battery_report_last_seq")
+        if (first_seq is not None and last_seq is not None
+                and last_seq < first_seq):
             raise ValueError(
                 "drift classification battery_report_last_seq "
-                f"({self.battery_report_last_seq!r}) is before "
+                f"({last_seq!r}) is before "
                 "battery_report_first_seq "
-                f"({self.battery_report_first_seq!r})")
+                f"({first_seq!r})")
+        for field, value in text.items():
+            object.__setattr__(self, field, value)
+        object.__setattr__(self, "floor", floor)
         for field, value in numbers.items():
+            object.__setattr__(self, field, value)
+        for field, value in counts.items():
             object.__setattr__(self, field, value)
 
     def to_dict(self) -> dict:
