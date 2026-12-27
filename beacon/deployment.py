@@ -64,6 +64,14 @@ def _hours_float(value, label: str) -> float:
     ``math.isnan`` raised on it (v0.167.0). The sign is the
     caller's second pass, so a whole input's types can be
     checked before any horizon's negativity.
+
+    The conversion bypasses subclass overrides (re-audited in
+    v0.174.0, as ``_finite_float`` was in v0.172.0): a float
+    subclass carrying -5 whose ``__float__`` returns 5.0 used
+    to pass the sign check and store 5.0, and an int subclass
+    could likewise report a different horizon than the one it
+    carries. ``float.__float__`` / ``int.__int__`` read the
+    carried value, so what is checked is what is stored.
     """
     if (not isinstance(value, (int, float))
             or isinstance(value, bool)):
@@ -71,7 +79,9 @@ def _hours_float(value, label: str) -> float:
             f"{label} must be hours from now, 0 or more, or inf "
             f"for never: got {value!r}")
     try:
-        hours = float(value)
+        hours = (float.__float__(value)
+                 if isinstance(value, float)
+                 else float(int.__int__(value)))
     except OverflowError:  # an int too large to convert
         hours = math.nan
     if math.isnan(hours):

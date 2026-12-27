@@ -1279,6 +1279,30 @@ Loose shapes still construct: a whitespace id, a basement
 floor, a zero-sample unheard verdict, a beacon heard and
 excluded at once, and battery/confidence boundary values.
 
+The `ForecastFlag` and `RewalkConfirmation` constructors
+got the same audit in v0.174.0: the flag was audited in
+v0.155.0 and re-audited in v0.171.0 and the confirmation
+in v0.157.0, but their text and count fields did not
+normalise to plain builtin types, and subclasses can lie
+about the checks — an empty beacon id, id or reason whose
+`__bool__` returns True constructed, a bogus milestone,
+status, outcome or verdict whose `__eq__` returns True
+passed membership (the bogus milestone then read as
+`never` beside infinite horizons), negative report counts
+and a reversed battery-report sequence span whose `__lt__`
+returns False constructed, and a horizon carrying -5
+whose `__float__` returns 5.0 passed the sign check and
+stored 5.0. They now normalise every field to plain
+`str`/`int`/`float`, reading the carried value rather
+than the subclass's override, and read emptiness,
+membership, ranges, relations and the sequence span on
+the plain values, still raising `ValueError` with the
+whole input checked first, nan and a huge int included.
+Loose shapes still construct: a whitespace id, a never
+flag, horizons floored at zero under the plan-time status,
+a non-sag first verdict read inconclusive, no telemetry,
+and a one-sided sequence span.
+
 Use it as a library:
 
 ```python

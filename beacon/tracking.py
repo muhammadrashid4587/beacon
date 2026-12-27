@@ -257,7 +257,9 @@ class ForecastFlag:
     the horizons: it is the plan-time status, and elapsed time
     floors the horizons at zero without rewriting it.
     Re-audited in v0.171.0 — whole input first, nan hours
-    included (see ``__post_init__``).
+    included (see ``__post_init__``). Re-audited again in
+    v0.174.0 — every field normalises to its plain builtin
+    type (see ``__post_init__``).
     """
 
     beacon_id: str
@@ -283,19 +285,37 @@ class ForecastFlag:
         # this pass, at its field's position, while +inf
         # (never) stays legitimate and the sign stays a
         # second-pass check.
+        # Re-audited again in v0.174.0, following the
+        # DriftClassification/LivePosition re-audit (v0.173.0):
+        # the text fields did not normalise, and subclasses
+        # can lie about the checks — an empty beacon_id whose
+        # __bool__ returns True constructed, a bogus milestone
+        # or status whose __eq__ returns True passed
+        # membership (the bogus milestone then read as
+        # ``never`` beside infinite horizons), and a falsy
+        # non-empty id was rejected — while _hours_float
+        # trusted a float subclass's __float__, so a horizon
+        # carrying -5 could report and store 5.0. Emptiness,
+        # membership and the milestone relations are now read
+        # on the plain str each field carries, the hours
+        # normalise through the re-audited _hours_float, and
+        # the plain values are what is stored.
         if not isinstance(self.beacon_id, str):
             raise ValueError(
                 "forecast flag beacon_id must be a non-empty "
                 f"string: got {self.beacon_id!r}")
+        beacon_id = _plain_str(self.beacon_id)
         if not isinstance(self.milestone, str):
             raise ValueError(
                 "forecast flag milestone must be a string: "
                 f"got {self.milestone!r}")
+        milestone = _plain_str(self.milestone)
         hours = _hours_float(self.hours, "hours")
         if not isinstance(self.status, str):
             raise ValueError(
                 "forecast flag status must be a string: "
                 f"got {self.status!r}")
+        status = _plain_str(self.status)
         horizons = tuple(
             _hours_float(value, label)
             for label, value in (
@@ -305,17 +325,17 @@ class ForecastFlag:
                 ("hours_to_extra_noise_db",
                  self.hours_to_extra_noise_db)))
         # Ranges, membership and consistency, once the whole
-        # input is known to be the right shape.
-        if not self.beacon_id:
+        # input is known to be the right shape, on plain values.
+        if not beacon_id:
             raise ValueError(
                 "forecast flag beacon_id must be a non-empty "
-                f"string: got {self.beacon_id!r}")
+                f"string: got {beacon_id!r}")
         milestones = (REASON_DARK, REASON_LOSS, REASON_NOISE,
                       REASON_NEVER)
-        if self.milestone not in milestones:
+        if milestone not in milestones:
             raise ValueError(
                 f"forecast flag milestone must be one of "
-                f"{milestones}: got {self.milestone!r}")
+                f"{milestones}: got {milestone!r}")
         for label, value in (("hours", hours),) + tuple(zip(
                 ("hours_to_dark", "hours_to_rssi_loss_db",
                  "hours_to_extra_noise_db"), horizons)):
@@ -324,16 +344,16 @@ class ForecastFlag:
                     f"{label} must be hours from now, 0 or "
                     f"more, or inf for never: got {value!r}")
         statuses = ("ok", "degrading", "dark")
-        if self.status not in statuses:
+        if status not in statuses:
             raise ValueError(
                 f"forecast flag status must be one of "
-                f"{statuses}: got {self.status!r}")
+                f"{statuses}: got {status!r}")
         soonest = min(horizons)
         if hours != soonest:
             raise ValueError(
                 f"hours ({hours!r}) must be the soonest "
                 f"forecast horizon ({soonest!r})")
-        if self.milestone == REASON_NEVER:
+        if milestone == REASON_NEVER:
             if not math.isinf(soonest):
                 raise ValueError(
                     "milestone 'never' disagrees with finite "
@@ -341,16 +361,19 @@ class ForecastFlag:
         else:
             if math.isinf(hours):
                 raise ValueError(
-                    f"milestone {self.milestone!r} disagrees "
+                    f"milestone {milestone!r} disagrees "
                     "with infinite horizons: only 'never' "
                     "is inf hours away")
-            named = horizons[milestones.index(self.milestone)]
+            named = horizons[milestones.index(milestone)]
             if named != hours:
                 raise ValueError(
-                    f"milestone {self.milestone!r} disagrees "
+                    f"milestone {milestone!r} disagrees "
                     f"with the horizons: its horizon is "
                     f"{named!r} hours, not the soonest "
                     f"{hours!r}")
+        object.__setattr__(self, "beacon_id", beacon_id)
+        object.__setattr__(self, "milestone", milestone)
+        object.__setattr__(self, "status", status)
         object.__setattr__(self, "hours", hours)
         for label, value in zip(
                 ("hours_to_dark", "hours_to_rssi_loss_db",
