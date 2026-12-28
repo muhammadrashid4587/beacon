@@ -1303,6 +1303,26 @@ flag, horizons floored at zero under the plan-time status,
 a non-sag first verdict read inconclusive, no telemetry,
 and a one-sided sequence span.
 
+The `BeaconForecast` and `DeploymentPlan` constructors got
+the same audit in v0.175.0: both were audited in v0.133.0
+and re-audited in v0.167.0, but their text and container
+fields did not normalise to plain builtin types, and
+subclasses can lie about the checks — an empty beacon id
+whose `__bool__` returns True constructed, a bogus status
+whose `__eq__` returns True passed membership, a falsy
+non-empty id was rejected, and a forecasts list/tuple
+subclass could lie about its entries, carrying valid
+forecasts while reporting none or carrying none while
+yielding a valid ward. They now normalise every field to
+plain `str`/`float`/tuple, reading the carried value rather
+than the subclass's override, and read emptiness,
+membership, the status agreement, the forecast count,
+duplicates and the soonest-dark order on the plain values,
+still raising `ValueError` with the whole input checked
+first, nan and a huge int included. Loose shapes still
+construct: a whitespace id, list forecasts, and inf
+horizons on a beacon that does not drain.
+
 Use it as a library:
 
 ```python

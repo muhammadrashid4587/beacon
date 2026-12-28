@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .battery import BatteryModel
-from .rssi import _check_finite_number, _finite_float
+from .rssi import _check_finite_number, _finite_float, _plain_str
 
 _STATUSES = ("ok", "degrading", "dark")
 
@@ -48,9 +48,33 @@ MIN_BEACONS_TO_TRIANGULATE = 3
 
 
 def _check_beacon_id(beacon_id) -> None:
+    # Emptiness read on the plain text (v0.175.0): a str
+    # subclass can lie about its truthiness, so an empty id
+    # whose __bool__ returns True used to pass and a falsy
+    # non-empty id was rejected.
+    if isinstance(beacon_id, str):
+        beacon_id = _plain_str(beacon_id)
     if not isinstance(beacon_id, str) or not beacon_id:
         raise ValueError(
             f"beacon id must be a non-empty string: {beacon_id!r}")
+
+
+def _plain_forecasts(forecasts) -> tuple:
+    """A forecasts list/tuple's carried entries, as a plain tuple.
+
+    Slicing through the builtin ``__getitem__`` (v0.175.0, as
+    tracking's ``_plain_container`` in v0.173.0) bypasses a
+    subclass's ``__iter__``/``__len__`` overrides, so what is
+    checked is what is stored, and a caller's list is copied
+    rather than aliased.
+    """
+    if isinstance(forecasts, tuple):
+        return tuple.__getitem__(forecasts, slice(None))
+    if isinstance(forecasts, list):
+        return tuple(list.__getitem__(forecasts, slice(None)))
+    raise ValueError(
+        "deployment plan needs at least one forecast: "
+        f"got {forecasts!r}")
 
 
 def _hours_float(value, label: str) -> float:
@@ -145,7 +169,9 @@ class BeaconForecast:
     or never.
 
     Re-audited in v0.167.0 — whole input first, numbers
-    normalise to float (see ``__post_init__``).
+    normalise to float (see ``__post_init__``). Re-audited
+    again in v0.175.0 — every field normalises to its plain
+    builtin type (see ``__post_init__``).
     """
 
     beacon_id: str
@@ -174,10 +200,24 @@ class BeaconForecast:
         # OverflowError math.isnan raised, and the numbers
         # normalise to float instead of ints riding in where
         # forecast_beacon emits floats.
+        # Re-audited again in v0.175.0, following the
+        # ForecastFlag/RewalkConfirmation re-audit (v0.174.0):
+        # the text fields did not normalise, and subclasses
+        # can lie about the checks — an empty beacon_id whose
+        # __bool__ returns True constructed, a bogus status
+        # whose __eq__ returns True passed membership (only
+        # the horizon-agreement check caught it, naming the
+        # wrong fault), and a falsy non-empty id was
+        # rejected. Emptiness, membership and the status
+        # agreement are now read on the plain str each field
+        # carries, the numbers already normalise through
+        # _finite_float/_hours_float, and the plain values
+        # are what is stored.
         if not isinstance(self.beacon_id, str):
             raise ValueError(
                 "beacon id must be a non-empty string: "
                 f"{self.beacon_id!r}")
+        beacon_id = _plain_str(self.beacon_id)
         level = _finite_float(self.level, "level")
         drain = _finite_float(
             self.drain_rate_per_hour, "drain_rate_per_hour")
@@ -198,8 +238,10 @@ class BeaconForecast:
             raise ValueError(
                 f"forecast status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
-        # Then the emptiness, ranges, signs and relations.
-        _check_beacon_id(self.beacon_id)
+        status = _plain_str(self.status)
+        # Then the emptiness, ranges, signs and relations,
+        # on plain values.
+        _check_beacon_id(beacon_id)
         if not 0.0 <= level <= 1.0:
             raise ValueError(
                 f"level must be in [0, 1]: got {self.level}")
@@ -234,19 +276,21 @@ class BeaconForecast:
                 raise ValueError(
                     f"{label} ({value}) cannot fall after "
                     f"hours_to_dark ({hours['hours_to_dark']})")
-        if self.status not in _STATUSES:
+        if status not in _STATUSES:
             raise ValueError(
                 f"forecast status must be one of {_STATUSES}: "
-                f"got {self.status!r}")
+                f"got {status!r}")
         expected = _status_for(hours["hours_to_dark"],
                                hours["hours_to_rssi_loss_db"])
-        if self.status != expected:
+        if status != expected:
             raise ValueError(
-                f"status {self.status!r} disagrees with the "
+                f"status {status!r} disagrees with the "
                 f"horizons (hours_to_dark={self.hours_to_dark!r}, "
                 "hours_to_rssi_loss_db="
                 f"{self.hours_to_rssi_loss_db!r}): expected "
                 f"{expected!r}")
+        object.__setattr__(self, "beacon_id", beacon_id)
+        object.__setattr__(self, "status", status)
         object.__setattr__(self, "level", level)
         object.__setattr__(self, "drain_rate_per_hour", drain)
         for label, value in hours.items():
@@ -289,7 +333,9 @@ class DeploymentPlan:
     into the schedule's ward deadline and the map legend as if
     a ward had produced them. Re-audited in v0.167.0 — whole
     input first, earliest normalises to float (see
-    ``__post_init__``).
+    ``__post_init__``). Re-audited again in v0.175.0 — the
+    forecasts container normalises to a plain tuple of its
+    carried entries (see ``__post_init__``).
     """
 
     forecasts: tuple[BeaconForecast, ...]
@@ -309,29 +355,42 @@ class DeploymentPlan:
         # than OverflowError), and the earliest normalises to
         # float instead of an int riding in where
         # plan_deployment emits a float.
-        if not isinstance(self.forecasts, (list, tuple)):
-            raise ValueError(
-                "deployment plan needs at least one forecast: "
-                f"got {self.forecasts!r}")
-        for forecast in self.forecasts:
+        # Re-audited again in v0.175.0, following the
+        # ForecastFlag/RewalkConfirmation re-audit (v0.174.0):
+        # the forecasts container did not normalise, and a
+        # list/tuple subclass can lie about its entries — one
+        # carrying valid forecasts whose __iter__/__len__
+        # report none was rejected as empty, and one carrying
+        # none (or an unsorted ward) whose __iter__ yields a
+        # valid ward was checked and stored on the yielded
+        # entries, not the carried ones. The carried entries
+        # are now read as a plain tuple first, the count,
+        # duplicate and soonest-dark checks run on them (the
+        # ids are plain str since BeaconForecast's own
+        # re-audit above), the earliest already normalises
+        # through _hours_float, and the plain tuple is stored.
+        forecasts = _plain_forecasts(self.forecasts)
+        for forecast in forecasts:
             if not isinstance(forecast, BeaconForecast):
                 raise ValueError(
                     f"not a BeaconForecast: {forecast!r}")
         earliest = _hours_float(
             self.earliest_dark_hours, "earliest_dark_hours")
-        # Then the count, duplicates, order and sign.
-        if not self.forecasts:
+        # Then the count, duplicates, order and sign, on the
+        # plain carried entries.
+        if not forecasts:
             raise ValueError(
                 "deployment plan needs at least one forecast: "
-                f"got {self.forecasts!r}")
+                f"got {forecasts!r}")
         seen = set()
-        for forecast in self.forecasts:
-            if forecast.beacon_id in seen:
+        for forecast in forecasts:
+            beacon_id = _plain_str(forecast.beacon_id)
+            if beacon_id in seen:
                 raise ValueError(
                     "deployment plan has duplicate forecasts for "
-                    f"beacon {forecast.beacon_id!r}")
-            seen.add(forecast.beacon_id)
-        dark_hours = [f.hours_to_dark for f in self.forecasts]
+                    f"beacon {beacon_id!r}")
+            seen.add(beacon_id)
+        dark_hours = [f.hours_to_dark for f in forecasts]
         if dark_hours != sorted(dark_hours):
             raise ValueError(
                 "deployment plan forecasts must be soonest-dark "
@@ -347,8 +406,7 @@ class DeploymentPlan:
                 f"({self.earliest_dark_hours!r}) must be the "
                 "soonest forecast's hours_to_dark "
                 f"({dark_hours[0]!r})")
-        object.__setattr__(
-            self, "forecasts", tuple(self.forecasts))
+        object.__setattr__(self, "forecasts", forecasts)
         object.__setattr__(
             self, "earliest_dark_hours", earliest)
 
