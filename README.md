@@ -1323,6 +1323,26 @@ first, nan and a huge int included. Loose shapes still
 construct: a whitespace id, list forecasts, and inf
 horizons on a beacon that does not drain.
 
+The `SwapEntry` and `ReplacementSchedule` constructors got
+the same audit in v0.176.0: both were audited in v0.133.0
+and re-audited in v0.168.0, but their text and container
+fields did not normalise to plain builtin types, and
+subclasses can lie about the checks — a bogus reason or
+status whose `__eq__` returns True passed membership, a
+falsy non-empty id, reason or status was stored as the
+subclass it arrived as, and an entries list/tuple subclass
+could lie about its entries, carrying a valid schedule
+while reporting none or carrying none while yielding one.
+They now normalise every field to plain `str`/`float`/tuple,
+reading the carried value rather than the subclass's
+override, and read emptiness, membership, the reason and
+status agreements, the entry count, duplicates and the
+soonest-swap order on the plain values, still raising
+`ValueError` with the whole input checked first, nan and a
+huge int included. Loose shapes still construct: a
+whitespace id, list entries, and a never swap on a beacon
+that does not drain.
+
 Use it as a library:
 
 ```python

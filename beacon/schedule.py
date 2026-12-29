@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 from .deployment import (DeploymentPlan, MIN_BEACONS_TO_TRIANGULATE,
                          _check_beacon_id, _hours_float,
                          _status_for)
-from .rssi import _check_finite_number
+from .rssi import _check_finite_number, _plain_str
 
 _STATUSES = ("ok", "degrading", "dark")
 
@@ -53,6 +53,24 @@ def _reason_for(hours_to_dark: float, hours_to_rssi_loss_db: float,
          (hours_to_extra_noise_db, REASON_NOISE)),
         key=lambda milestone: milestone[0])
     return REASON_NEVER if math.isinf(soonest_hours) else reason
+
+
+def _plain_entries(entries) -> tuple:
+    """An entries list/tuple's carried entries, as a plain tuple.
+
+    Slicing through the builtin ``__getitem__`` (v0.176.0, as
+    deployment's ``_plain_forecasts`` in v0.175.0) bypasses a
+    subclass's ``__iter__``/``__len__`` overrides, so what is
+    checked is what is stored, and a caller's list is copied
+    rather than aliased.
+    """
+    if isinstance(entries, tuple):
+        return tuple.__getitem__(entries, slice(None))
+    if isinstance(entries, list):
+        return tuple(list.__getitem__(entries, slice(None)))
+    raise ValueError(
+        "replacement schedule needs at least one entry: "
+        f"got {entries!r}")
 
 
 @dataclass(frozen=True)
@@ -80,7 +98,9 @@ class SwapEntry:
     it earlier), and the status must agree with the horizons.
 
     Re-audited in v0.168.0 — whole input first, numbers
-    normalise to float (see ``__post_init__``).
+    normalise to float (see ``__post_init__``). Re-audited
+    again in v0.176.0 — every field normalises to its plain
+    builtin type (see ``__post_init__``).
     """
 
     beacon_id: str
@@ -106,10 +126,24 @@ class SwapEntry:
         # ValueError rather than OverflowError, and the hours
         # normalise to float instead of ints riding in where
         # replacement_schedule emits floats.
+        # Re-audited again in v0.176.0, following the
+        # BeaconForecast/DeploymentPlan re-audit (v0.175.0):
+        # the text fields did not normalise, and subclasses
+        # can lie about the checks — a bogus reason or status
+        # whose __eq__ returns True passed membership (only
+        # the horizon-agreement checks caught it, naming the
+        # wrong fault), and a falsy non-empty id, reason or
+        # status was stored as the subclass it arrived as.
+        # Emptiness, membership and the reason/status
+        # agreements are now read on the plain str each field
+        # carries, the hours already normalise through
+        # _hours_float, and the plain values are what is
+        # stored.
         if not isinstance(self.beacon_id, str):
             raise ValueError(
                 "beacon id must be a non-empty string: "
                 f"{self.beacon_id!r}")
+        beacon_id = _plain_str(self.beacon_id)
         swap_by = _hours_float(self.swap_by_hours, "swap_by_hours")
         reasons = (REASON_DARK, REASON_LOSS, REASON_NOISE,
                    REASON_NEVER)
@@ -117,6 +151,7 @@ class SwapEntry:
             raise ValueError(
                 f"swap reason must be one of {reasons}: "
                 f"got {self.reason!r}")
+        reason = _plain_str(self.reason)
         hours = {}
         for label, value in (
                 ("hours_to_dark", self.hours_to_dark),
@@ -129,16 +164,18 @@ class SwapEntry:
             raise ValueError(
                 f"swap status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
-        # Then the emptiness, signs, membership and relations.
-        _check_beacon_id(self.beacon_id)
+        status = _plain_str(self.status)
+        # Then the emptiness, signs, membership and relations,
+        # on plain values.
+        _check_beacon_id(beacon_id)
         if swap_by < 0:
             raise ValueError(
                 "swap_by_hours must be hours from now, 0 or "
                 f"more, or inf for never: got {self.swap_by_hours!r}")
-        if self.reason not in reasons:
+        if reason not in reasons:
             raise ValueError(
                 f"swap reason must be one of {reasons}: "
-                f"got {self.reason!r}")
+                f"got {reason!r}")
         for label, value in hours.items():
             if value < 0:
                 raise ValueError(
@@ -148,9 +185,9 @@ class SwapEntry:
         expected = _reason_for(hours["hours_to_dark"],
                                hours["hours_to_rssi_loss_db"],
                                hours["hours_to_extra_noise_db"])
-        if self.reason != expected:
+        if reason != expected:
             raise ValueError(
-                f"reason {self.reason!r} disagrees with the "
+                f"reason {reason!r} disagrees with the "
                 "horizons "
                 f"(dark={self.hours_to_dark!r}, "
                 f"loss={self.hours_to_rssi_loss_db!r}, "
@@ -169,17 +206,20 @@ class SwapEntry:
                 "fall after the soonest milestone "
                 f"({soonest!r}); lead time only pulls a swap "
                 "earlier")
-        if self.status not in _STATUSES:
+        if status not in _STATUSES:
             raise ValueError(
                 f"swap status must be one of {_STATUSES}: "
-                f"got {self.status!r}")
+                f"got {status!r}")
         expected_status = _status_for(
             hours["hours_to_dark"], hours["hours_to_rssi_loss_db"])
-        if self.status != expected_status:
+        if status != expected_status:
             raise ValueError(
-                f"status {self.status!r} disagrees with the "
+                f"status {status!r} disagrees with the "
                 "horizons: expected "
                 f"{expected_status!r}")
+        object.__setattr__(self, "beacon_id", beacon_id)
+        object.__setattr__(self, "reason", reason)
+        object.__setattr__(self, "status", status)
         object.__setattr__(self, "swap_by_hours", swap_by)
         for label, value in hours.items():
             object.__setattr__(self, label, value)
@@ -241,7 +281,10 @@ class ReplacementSchedule:
     duplicated beacon, an unsorted work order or a made-up
     deadline used to print as the ward's real schedule.
     Re-audited in v0.168.0 — whole input first, the deadline
-    normalises to float (see ``__post_init__``).
+    normalises to float (see ``__post_init__``). Re-audited
+    again in v0.176.0 — the entries container normalises to
+    a plain tuple of its carried entries (see
+    ``__post_init__``).
     """
 
     entries: tuple[SwapEntry, ...]
@@ -261,28 +304,42 @@ class ReplacementSchedule:
         # OverflowError), and the deadline normalises to
         # float instead of an int riding in where
         # replacement_schedule emits a float.
-        if not isinstance(self.entries, (list, tuple)):
-            raise ValueError(
-                "replacement schedule needs at least one entry: "
-                f"got {self.entries!r}")
-        for entry in self.entries:
+        # Re-audited again in v0.176.0, following the
+        # BeaconForecast/DeploymentPlan re-audit (v0.175.0):
+        # the entries container did not normalise, and a
+        # list/tuple subclass can lie about its entries — one
+        # carrying valid entries whose __iter__/__len__
+        # report none was rejected as empty, and one carrying
+        # none (or an unsorted work order) whose __iter__
+        # yields a valid schedule was checked and stored on
+        # the yielded entries, not the carried ones. The
+        # carried entries are now read as a plain tuple
+        # first, the count, duplicate, soonest-swap and
+        # deadline checks run on them (the ids are plain str
+        # since SwapEntry's own re-audit above), the deadline
+        # already normalises through _hours_float, and the
+        # plain tuple is stored.
+        entries = _plain_entries(self.entries)
+        for entry in entries:
             if not isinstance(entry, SwapEntry):
                 raise ValueError(f"not a SwapEntry: {entry!r}")
         deadline = _hours_float(
             self.ward_deadline_hours, "ward_deadline_hours")
-        # Then the count, duplicates, order and sign.
-        if not self.entries:
+        # Then the count, duplicates, order and sign, on the
+        # plain carried entries.
+        if not entries:
             raise ValueError(
                 "replacement schedule needs at least one entry: "
-                f"got {self.entries!r}")
+                f"got {entries!r}")
         seen = set()
-        for entry in self.entries:
-            if entry.beacon_id in seen:
+        for entry in entries:
+            beacon_id = _plain_str(entry.beacon_id)
+            if beacon_id in seen:
                 raise ValueError(
                     "replacement schedule has duplicate entries "
-                    f"for beacon {entry.beacon_id!r}")
-            seen.add(entry.beacon_id)
-        swap_hours = [e.swap_by_hours for e in self.entries]
+                    f"for beacon {beacon_id!r}")
+            seen.add(beacon_id)
+        swap_hours = [e.swap_by_hours for e in entries]
         if swap_hours != sorted(swap_hours):
             raise ValueError(
                 "replacement schedule entries must be soonest "
@@ -293,14 +350,14 @@ class ReplacementSchedule:
                 "or more, or inf for never: got "
                 f"{self.ward_deadline_hours!r}")
         expected = _ward_deadline_hours(
-            [e.hours_to_dark for e in self.entries])
+            [e.hours_to_dark for e in entries])
         if deadline != expected:
             raise ValueError(
                 "ward_deadline_hours "
                 f"({self.ward_deadline_hours!r}) disagrees with "
                 "the entries' hours_to_dark: expected "
                 f"{expected!r}")
-        object.__setattr__(self, "entries", tuple(self.entries))
+        object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "ward_deadline_hours", deadline)
 
     def to_dict(self) -> dict:
