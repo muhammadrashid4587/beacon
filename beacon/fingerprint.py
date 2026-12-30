@@ -39,7 +39,7 @@ from collections.abc import Mapping
 
 from .beacon import Beacon
 from .floors import Position
-from .rssi import _check_finite_number, _check_rssi
+from .rssi import _check_finite_number, _check_rssi, _plain_str
 
 
 def grid_points(width: float, height: float, spacing: float,
@@ -110,6 +110,20 @@ def _check_k(k) -> None:
 # used and raises ValueError; unknown beacon ids raise, this
 # family's convention.
 
+def _plain_items(value, message: str) -> tuple:
+    """A list/tuple's carried items, as a plain tuple.
+
+    Slicing through the builtin ``__getitem__`` (v0.177.0, as
+    schedule's ``_plain_entries`` in v0.176.0) bypasses a
+    subclass's ``__iter__``/``__len__``/``__bool__`` overrides,
+    so what is checked is what is stored."""
+    if isinstance(value, tuple):
+        return tuple.__getitem__(value, slice(None))
+    if isinstance(value, list):
+        return tuple(list.__getitem__(value, slice(None)))
+    raise ValueError(message)
+
+
 def _check_beacon_ids(beacon_ids) -> list[str]:
     """A beacon-id list whole: a list/tuple of unique non-empty
     strings. A bare string used to split into one-letter ids.
@@ -119,26 +133,36 @@ def _check_beacon_ids(beacon_ids) -> list[str]:
     the error names the field that is actually bad (an empty id
     beside a non-string id names the non-string; a duplicated
     id beside a non-string names the non-string, not the
-    duplicate)."""
-    if not isinstance(beacon_ids, (list, tuple)):
-        raise ValueError(
-            "beacon_ids must be a non-empty list of beacon ids: "
-            f"got {beacon_ids!r}")
-    for beacon_id in beacon_ids:
+    duplicate).
+
+    Re-audited again in v0.177.0: the container and each id
+    normalise to plain tuple/str first — a list subclass could
+    lie about its ids (carrying valid ids while reporting none,
+    or carrying none while yielding some), an empty id whose
+    ``__bool__`` returns True constructed, a falsy non-empty id
+    was rejected, and an id whose ``__eq__`` returns True hid a
+    duplicate. Emptiness and uniqueness now read the plain
+    carried values, and plain ids are what is returned."""
+    ids = _plain_items(
+        beacon_ids,
+        "beacon_ids must be a non-empty list of beacon ids: "
+        f"got {beacon_ids!r}")
+    for beacon_id in ids:
         if not isinstance(beacon_id, str):
             raise ValueError(
                 f"beacon id must be a non-empty string: {beacon_id!r}")
-    if not beacon_ids:
+    plain_ids = [_plain_str(beacon_id) for beacon_id in ids]
+    if not plain_ids:
         raise ValueError(
             "beacon_ids must be a non-empty list of beacon ids: "
             f"got {beacon_ids!r}")
-    for beacon_id in beacon_ids:
+    for beacon_id in plain_ids:
         if not beacon_id:
             raise ValueError(
                 f"beacon id must be a non-empty string: {beacon_id!r}")
-    if len(set(beacon_ids)) != len(beacon_ids):
+    if len(set(plain_ids)) != len(plain_ids):
         raise ValueError("beacon ids must be unique")
-    return list(beacon_ids)
+    return plain_ids
 
 
 def _check_beacons(beacons) -> list[Beacon]:
@@ -158,7 +182,11 @@ def _check_beacons(beacons) -> list[Beacon]:
 def _check_floor(floor, label: str = "floor") -> int:
     if not isinstance(floor, int) or isinstance(floor, bool):
         raise ValueError(f"{label} must be an int: got {floor!r}")
-    return floor
+    # Plain int (v0.177.0): an int subclass can lie about its
+    # equality/hash, so a floor carrying 0 could sit beside a
+    # plain 0 as a second, distinct floor. int.__int__ reads
+    # the carried value.
+    return int.__int__(floor)
 
 
 def _check_point(point, label: str = "point") -> tuple[float, float]:
@@ -249,6 +277,9 @@ def _check_exact_keys(data, required, optional=(), label="dict"):
 
 class FingerprintMap:
     """A radio map: one averaged RSSI vector per surveyed cell.
+
+    Re-audited again in v0.177.0: the ids normalise to plain
+    ``str`` in a plain tuple (see ``_check_beacon_ids``).
 
     Re-audited in v0.169.0: ``beacon_ids`` is read-only and
     hands back a copy. It used to be the map's own mutable
@@ -539,34 +570,65 @@ class MultiFloorFingerprintMap:
         # string floor names the floor; a duplicated beacon
         # beside a non-map value names the value, not the
         # duplicate).
+        # Re-audited again in v0.177.0, following the
+        # SwapEntry/ReplacementSchedule re-audit (v0.176.0):
+        # the container and floors did not normalise, and
+        # subclasses can lie about the checks — a dict subclass
+        # whose items() yields one floor was checked on the
+        # yielded floor while dict(floor_maps) stored the
+        # carried one, a floor int subclass carrying 0 whose
+        # __eq__/__hash__ lie sat beside a plain 0 as a second
+        # floor 0 (to_dict then emitted a map from_dict
+        # rejects), and a map subclass could lie about its
+        # beacon_ids/len. The carried items are now snapshotted
+        # once (through dict's own keys/getitem for a dict, so
+        # overrides cannot split what is checked from what is
+        # stored), floors normalise to plain int, each map's
+        # ids are read through FingerprintMap's own property
+        # and its cell count from its carried cells, and a
+        # plain dict keyed by the plain floors is stored.
         if not isinstance(floor_maps, Mapping):
             raise ValueError(
                 "multi-floor fingerprinting needs at least one floor")
-        checked_ids = {}
-        for floor, radio_map in floor_maps.items():
-            _check_floor(floor)
+        if isinstance(floor_maps, dict):
+            items = [(floor, dict.__getitem__(floor_maps, floor))
+                     for floor in dict.keys(floor_maps)]
+        else:
+            items = list(floor_maps.items())
+        checked = []
+        for floor, radio_map in items:
+            plain_floor = _check_floor(floor)
             if not isinstance(radio_map, FingerprintMap):
                 raise ValueError(
-                    f"floor {floor} map is not a FingerprintMap: "
-                    f"{radio_map!r}")
-            checked_ids[floor] = _check_beacon_ids(
-                radio_map.beacon_ids)
-        # Then the count, emptiness and overlap.
-        if not floor_maps:
+                    f"floor {plain_floor} map is not a "
+                    f"FingerprintMap: {radio_map!r}")
+            checked_ids = _check_beacon_ids(
+                FingerprintMap.beacon_ids.fget(radio_map))
+            checked.append((plain_floor, radio_map, checked_ids))
+        # Then the count, duplicate floors, emptiness and overlap,
+        # on the plain carried values.
+        if not checked:
             raise ValueError(
                 "multi-floor fingerprinting needs at least one floor")
+        if len({floor for floor, _, _ in checked}) != len(checked):
+            raise ValueError(
+                "multi-floor fingerprint map has duplicate floors: "
+                f"{sorted(floor for floor, _, _ in checked)}")
         seen_ids: set[str] = set()
-        for floor, radio_map in floor_maps.items():
-            if len(radio_map) == 0:
+        for floor, radio_map, checked_ids in checked:
+            cells = radio_map._cells
+            if (not isinstance(cells, dict)
+                    or dict.__len__(cells) == 0):
                 raise ValueError(
                     f"floor {floor} has an empty fingerprint map")
-            overlap = seen_ids & set(checked_ids[floor])
+            overlap = seen_ids & set(checked_ids)
             if overlap:
                 raise ValueError(
                     f"beacon ids on more than one floor: "
                     f"{sorted(overlap)}")
-            seen_ids |= set(checked_ids[floor])
-        self._maps = dict(floor_maps)
+            seen_ids |= set(checked_ids)
+        self._maps = {floor: radio_map
+                      for floor, radio_map, _ in checked}
 
     @property
     def floors(self) -> list[int]:

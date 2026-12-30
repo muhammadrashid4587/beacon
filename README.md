@@ -1343,6 +1343,29 @@ huge int included. Loose shapes still construct: a
 whitespace id, list entries, and a never swap on a beacon
 that does not drain.
 
+
+The `FingerprintMap` and `MultiFloorFingerprintMap`
+constructors got the same audit in v0.177.0: both were
+audited in v0.131.0 and re-audited in v0.169.0, but their
+container and scalar fields did not normalise to plain
+builtin types, and subclasses can lie about the checks — an
+empty beacon id whose `__bool__` returns True constructed, a
+falsy non-empty id was rejected, an id whose `__eq__`
+returns True hid a duplicate, a beacon-id list/tuple subclass
+could carry valid ids while reporting none or carry none
+while yielding some, a floor-map dict subclass was checked
+on the floor its `items()` yielded while the carried floor
+was stored, a floor int subclass carrying 0 sat beside a
+plain 0 as a second floor 0, and a map subclass could lie
+about its ids and cell count. They now normalise every field
+to plain `str`/`int`/tuple/dict, reading the carried value
+rather than the subclass's override, and read emptiness,
+uniqueness, the floor count, duplicate floors, map emptiness
+and the cross-floor overlap on the plain values, still
+raising `ValueError` with the whole input checked first.
+Loose shapes still construct: a whitespace id, tuple ids, a
+non-dict mapping of floors, and a negative floor.
+
 Use it as a library:
 
 ```python
