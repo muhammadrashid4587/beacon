@@ -68,7 +68,10 @@ class BatteryModel:
 
     Re-audited in v0.170.0 — a huge-int field is a ValueError,
     not OverflowError, and the numbers normalise to float (see
-    ``__post_init__``).
+    ``__post_init__``). Re-audited again in v0.178.0: every
+    field already normalises to a plain ``float`` through
+    ``_finite_float``, so a numeric subclass is read by its
+    carried value.
     """
 
     initial: float = 1.0

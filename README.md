@@ -1366,6 +1366,28 @@ raising `ValueError` with the whole input checked first.
 Loose shapes still construct: a whitespace id, tuple ids, a
 non-dict mapping of floors, and a negative floor.
 
+The `BatteryModel` and `ForecastCheck` constructors got the
+same audit in v0.178.0: both were re-audited in v0.170.0,
+but `ForecastCheck`'s text and frame fields did not
+normalise to plain builtin types, and subclasses can lie
+about the checks — an empty beacon whose `__bool__` returns
+True constructed, a falsy non-empty beacon was rejected, a
+bogus milestone, status or outcome whose `__eq__` returns
+True passed membership (the bogus milestone then read as
+`never` beside inf hours), and negative or out-of-order
+frames whose `__lt__`/`__le__` return False constructed.
+`BatteryModel`'s fields are all numeric and already
+normalise to plain `float` through `_finite_float`, so a
+numeric subclass is read by its carried value. They now
+normalise every field to plain `str`/`float`/`int`, reading
+the carried value rather than the subclass's override, and
+read emptiness, membership, signs, frame minimums and
+relations on the plain values, still raising `ValueError`
+with the whole input checked first, nan and a huge int
+included. Loose shapes still construct: a whitespace beacon
+id, a zero-drain model, a never forecast contradicted by an
+early alarm, and a pending check.
+
 Use it as a library:
 
 ```python

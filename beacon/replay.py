@@ -110,6 +110,7 @@ from .map_overlay import (
 )
 from .placement import (_check_beacons, _check_count,
                         _check_positive, _check_room, _check_sigma)
+from .rssi import _plain_str
 
 # --- Replay input audit (v0.136.0) -------------------------------
 # Following the coverage-heatmap / map-overlay audit (v0.135.0):
@@ -261,7 +262,9 @@ class ForecastCheck:
     is the first frame the forecast was active on.
 
     Re-audited in v0.170.0 — whole input first, the hours
-    normalise to float (see ``__post_init__``).
+    normalise to float (see ``__post_init__``). Re-audited
+    again in v0.178.0: every field normalises to a plain
+    builtin type.
     """
 
     beacon: str
@@ -291,39 +294,64 @@ class ForecastCheck:
         # alarm frame names the alarm frame), and the hours
         # normalise to float instead of an int riding in where
         # _forecast_check emits the row's float.
+        # Re-audited again in v0.178.0, following the
+        # FingerprintMap/MultiFloorFingerprintMap re-audit
+        # (v0.177.0): the text and frame fields did not
+        # normalise to plain builtin types, and subclasses can
+        # lie about the checks — an empty beacon whose
+        # __bool__ returns True constructed, a falsy non-empty
+        # beacon was rejected, a bogus milestone/status/outcome
+        # whose __eq__ returns True passed membership (the
+        # bogus milestone then read as never beside inf
+        # hours), and negative or out-of-order frames whose
+        # __lt__/__le__ return False constructed. Every field
+        # now normalises to plain str/float/int in the type
+        # pass, reading the carried value, and emptiness,
+        # membership, signs, frame minimums and relations read
+        # the plain values.
         if not isinstance(self.beacon, str):
             raise ValueError(
                 f"beacon must be a non-empty string: "
                 f"got {self.beacon!r}")
+        beacon = _plain_str(self.beacon)
         if not isinstance(self.milestone, str):
             raise ValueError(
                 f"milestone must be one of {_MILESTONES}: "
                 f"got {self.milestone!r}")
+        milestone = _plain_str(self.milestone)
         hours = _hours_float(self.hours, "hours")
         if not isinstance(self.status, str):
             raise ValueError(
                 f"status must be one of {_FORECAST_STATUSES}: "
                 f"got {self.status!r}")
+        status = _plain_str(self.status)
         if not isinstance(self.outcome, str):
             raise ValueError(
                 f"outcome must be one of {_FORECAST_OUTCOMES}: "
                 f"got {self.outcome!r}")
+        outcome = _plain_str(self.outcome)
+        frames = {}
         for label, frame in (
                 ("first_active_frame", self.first_active_frame),
                 ("first_alarm_frame", self.first_alarm_frame)):
             if frame is None and label == "first_alarm_frame":
+                frames[label] = None
                 continue
             if not isinstance(frame, int) \
                     or isinstance(frame, bool):
                 raise ValueError(
                     f"{label} must be an int of at least 0: "
                     f"got {frame!r}")
-        # Then the emptiness, membership, signs and relations.
-        if not self.beacon:
+            frames[label] = int.__int__(frame)
+        first_active_frame = frames["first_active_frame"]
+        first_alarm_frame = frames["first_alarm_frame"]
+        # Then the emptiness, membership, signs and relations,
+        # on the plain carried values.
+        if not beacon:
             raise ValueError(
                 f"beacon must be a non-empty string: "
                 f"got {self.beacon!r}")
-        if self.milestone not in _MILESTONES:
+        if milestone not in _MILESTONES:
             raise ValueError(
                 f"milestone must be one of {_MILESTONES}: "
                 f"got {self.milestone!r}")
@@ -331,47 +359,54 @@ class ForecastCheck:
             raise ValueError(
                 "hours must be hours from now, 0 or more, or "
                 f"inf for never: got {self.hours!r}")
-        if (self.milestone == "never") != math.isinf(hours):
+        if (milestone == "never") != math.isinf(hours):
             raise ValueError(
                 f"milestone {self.milestone!r} disagrees with "
                 f"hours {self.hours!r} (never is inf hours, a "
                 f"real milestone is finite)")
-        if self.status not in _FORECAST_STATUSES:
+        if status not in _FORECAST_STATUSES:
             raise ValueError(
                 f"status must be one of {_FORECAST_STATUSES}: "
                 f"got {self.status!r}")
-        if self.outcome not in _FORECAST_OUTCOMES:
+        if outcome not in _FORECAST_OUTCOMES:
             raise ValueError(
                 f"outcome must be one of {_FORECAST_OUTCOMES}: "
                 f"got {self.outcome!r}")
-        _check_count(self.first_active_frame,
+        _check_count(first_active_frame,
                      "first_active_frame", 0)
-        if self.first_alarm_frame is not None:
-            _check_count(self.first_alarm_frame,
+        if first_alarm_frame is not None:
+            _check_count(first_alarm_frame,
                          "first_alarm_frame", 0)
-            if self.first_alarm_frame <= self.first_active_frame:
+            if first_alarm_frame <= first_active_frame:
                 raise ValueError(
                     f"first_alarm_frame "
-                    f"({self.first_alarm_frame}) must be after "
+                    f"({first_alarm_frame}) must be after "
                     f"first_active_frame "
-                    f"({self.first_active_frame}): the check "
+                    f"({first_active_frame}): the check "
                     f"judges the drift that followed")
-        if self.outcome in ("pending", "not observed"):
-            if self.first_alarm_frame is not None:
+        if outcome in ("pending", "not observed"):
+            if first_alarm_frame is not None:
                 raise ValueError(
-                    f"outcome {self.outcome!r} means no later "
+                    f"outcome {outcome!r} means no later "
                     f"alarm was seen, so first_alarm_frame must "
-                    f"be None: got {self.first_alarm_frame!r}")
-        elif self.first_alarm_frame is None:
+                    f"be None: got {first_alarm_frame!r}")
+        elif first_alarm_frame is None:
             raise ValueError(
-                f"outcome {self.outcome!r} rests on a later "
+                f"outcome {outcome!r} rests on a later "
                 f"alarm, so first_alarm_frame cannot be None")
-        if self.outcome == "confirmed" and math.isinf(hours):
+        if outcome == "confirmed" and math.isinf(hours):
             raise ValueError(
                 "a never milestone cannot be confirmed: no "
                 "alarm arrives at or after inf hours")
+        object.__setattr__(self, "beacon", beacon)
+        object.__setattr__(self, "milestone", milestone)
         object.__setattr__(self, "hours", hours)
-
+        object.__setattr__(self, "status", status)
+        object.__setattr__(self, "outcome", outcome)
+        object.__setattr__(self, "first_alarm_frame",
+                           first_alarm_frame)
+        object.__setattr__(self, "first_active_frame",
+                           first_active_frame)
 
 def drift_verdict_colour(verdict: str | None) -> str:
     """The timeline-strip colour for one drift verdict.
