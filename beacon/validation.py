@@ -36,9 +36,24 @@ from .fingerprint import grid_points
 from .placement import (LayoutScore, _check_beacons, _check_count,
                         _check_positive, _check_room, _check_sigma,
                         score_layout)
-from .rssi import _check_finite_number, _finite_float
+from .rssi import _check_finite_number, _finite_float, _plain_str
 
 _STATUSES = ("ok", "thin", "cannot_triangulate")
+
+
+def _plain_items(value) -> tuple:
+    """A list/tuple's carried items, as a plain tuple.
+
+    Slicing through the builtin ``__getitem__`` (v0.179.0, as
+    schedule's ``_plain_entries`` in v0.176.0) bypasses a
+    subclass's ``__iter__``/``__len__`` overrides, so what is
+    checked is what is stored, and a caller's list is copied
+    rather than aliased. Callers check the container type
+    first, with their own error message.
+    """
+    if isinstance(value, tuple):
+        return tuple.__getitem__(value, slice(None))
+    return tuple(list.__getitem__(value, slice(None)))
 
 #: A floor whose worst 95% ellipse semi-major axis is above this
 #: is ``thin``: it triangulates, but some corner of the room is
@@ -65,6 +80,8 @@ class FloorLayoutVerdict:
 
     Validated at construction (v0.134.0); re-audited in
     v0.166.0 — whole input first (see ``__post_init__``).
+    Re-audited again in v0.179.0: every field normalises to
+    a plain builtin type.
     """
 
     floor: int
@@ -90,59 +107,94 @@ class FloorLayoutVerdict:
         # error names the field that is actually bad (zero
         # beacons beside a string warnings names the warnings;
         # a bogus status beside a non-score names the score).
+        # Re-audited again in v0.179.0, following the
+        # BatteryModel/ForecastCheck re-audit (v0.178.0): the
+        # fields did not normalise to plain builtin types, and
+        # subclasses can lie about the checks — a bogus status
+        # whose __eq__ returns True passed membership, a
+        # zero/two-beacon count whose __lt__ returns False
+        # passed the count checks, a blank warning whose
+        # strip() returns text passed blankness, a warnings
+        # list/tuple subclass could carry warnings while
+        # reporting none (or none while yielding some), and a
+        # score whose degenerate_points is a falsy int
+        # subclass carrying a positive count let an ok verdict
+        # claim no degenerate points. Every field now
+        # normalises to plain int/str/tuple in the type pass,
+        # reading the carried value, and the count range,
+        # membership, blankness and status relations read the
+        # plain values.
         if (not isinstance(self.floor, int)
                 or isinstance(self.floor, bool)):
             raise ValueError(
                 f"floor must be an int: got {self.floor!r}")
+        floor = int.__int__(self.floor)
         if (not isinstance(self.n_beacons, int)
                 or isinstance(self.n_beacons, bool)):
             raise ValueError(
                 f"n_beacons must be an int of at least 1: "
                 f"got {self.n_beacons!r}")
+        n_beacons = int.__int__(self.n_beacons)
         if not isinstance(self.status, str):
             raise ValueError(
                 f"layout status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
-        if self.score is not None and not isinstance(
-                self.score, LayoutScore):
-            raise ValueError(f"not a LayoutScore: {self.score!r}")
-        if not isinstance(self.warnings, (list, tuple)) or any(
-                not isinstance(w, str) for w in self.warnings):
+        status = _plain_str(self.status)
+        degenerate_points = 0
+        if self.score is not None:
+            if not isinstance(self.score, LayoutScore):
+                raise ValueError(
+                    f"not a LayoutScore: {self.score!r}")
+            degenerate = self.score.degenerate_points
+            if (not isinstance(degenerate, int)
+                    or isinstance(degenerate, bool)):
+                raise ValueError(
+                    "degenerate_points must be an int: "
+                    f"got {degenerate!r}")
+            degenerate_points = int.__int__(degenerate)
+        if not isinstance(self.warnings, (list, tuple)):
             raise ValueError(
                 f"warnings must be non-empty strings: "
                 f"got {self.warnings!r}")
+        carried = _plain_items(self.warnings)
+        if any(not isinstance(w, str) for w in carried):
+            raise ValueError(
+                f"warnings must be non-empty strings: "
+                f"got {self.warnings!r}")
+        warnings = tuple(_plain_str(w) for w in carried)
         # Then the count range, membership, blankness and the
-        # status relations.
-        _check_count(self.n_beacons, "n_beacons", 1)
-        if self.status not in _STATUSES:
+        # status relations, on the plain carried values.
+        _check_count(n_beacons, "n_beacons", 1)
+        if status not in _STATUSES:
             raise ValueError(
                 f"layout status must be one of {_STATUSES}: "
                 f"got {self.status!r}")
-        if any(not w.strip() for w in self.warnings):
+        if any(not w.strip() for w in warnings):
             raise ValueError(
                 f"warnings must be non-empty strings: "
                 f"got {self.warnings!r}")
-        object.__setattr__(self, "warnings", tuple(self.warnings))
-        if self.status == "cannot_triangulate":
-            if self.score is not None or not self.warnings:
+        if status == "cannot_triangulate":
+            if self.score is not None or not warnings:
                 raise ValueError(
                     "a cannot_triangulate verdict has no score "
                     "and says why in its warnings")
         else:
-            if self.n_beacons < 3 or self.score is None:
+            if n_beacons < 3 or self.score is None:
                 raise ValueError(
-                    f"a {self.status} verdict triangulates: it "
+                    f"a {status} verdict triangulates: it "
                     f"needs at least 3 beacons and a score")
-            if self.status == "ok" and (
-                    self.warnings
-                    or self.score.degenerate_points):
+            if status == "ok" and (warnings or degenerate_points):
                 raise ValueError(
                     "an ok verdict has no warnings and no "
                     "degenerate test points")
-            if self.status == "thin" and not self.warnings:
+            if status == "thin" and not warnings:
                 raise ValueError(
                     "a thin verdict says what is thin in its "
                     "warnings")
+        object.__setattr__(self, "floor", floor)
+        object.__setattr__(self, "n_beacons", n_beacons)
+        object.__setattr__(self, "status", status)
+        object.__setattr__(self, "warnings", warnings)
 
 
 @dataclass(frozen=True)
@@ -159,7 +211,9 @@ class LayoutValidation:
 
     Validated at construction (v0.134.0); re-audited in
     v0.166.0 — whole input first, sigma normalises to float
-    (see ``__post_init__``).
+    (see ``__post_init__``). Re-audited again in v0.179.0:
+    the verdicts normalise to a plain tuple and the floor
+    order reads plain ints.
     """
 
     verdicts: tuple[FloorLayoutVerdict, ...]
@@ -182,19 +236,32 @@ class LayoutValidation:
         # validate_floor_layouts' default is a float. A sigma
         # too large to convert (10**400) is a ValueError via
         # _finite_float.
+        # Re-audited again in v0.179.0: a verdicts list/tuple
+        # subclass could carry verdicts while reporting none
+        # (an empty validation reading ok) or carry none
+        # while yielding some, and each verdict's floor is
+        # read as a plain int for the order/duplicate check.
+        # The sigma already normalises to plain float through
+        # _finite_float.
         if not isinstance(self.verdicts, (list, tuple)):
             raise ValueError(
                 f"layout validation needs at least one verdict: "
                 f"got {self.verdicts!r}")
+        verdicts = _plain_items(self.verdicts)
         floors = []
-        for verdict in self.verdicts:
+        for verdict in verdicts:
             if not isinstance(verdict, FloorLayoutVerdict):
                 raise ValueError(
                     f"not a FloorLayoutVerdict: {verdict!r}")
-            floors.append(verdict.floor)
+            if (not isinstance(verdict.floor, int)
+                    or isinstance(verdict.floor, bool)):
+                raise ValueError(
+                    f"floor must be an int: got {verdict.floor!r}")
+            floors.append(int.__int__(verdict.floor))
         sigma = _finite_float(self.sigma_rssi_db, "sigma_rssi_db")
-        # Then the count, the floor order and positivity.
-        if not self.verdicts:
+        # Then the count, the floor order and positivity, on
+        # the plain carried values.
+        if not verdicts:
             raise ValueError(
                 f"layout validation needs at least one verdict: "
                 f"got {self.verdicts!r}")
@@ -206,7 +273,7 @@ class LayoutValidation:
             raise ValueError(
                 "sigma_rssi_db must be positive and finite: "
                 f"got {self.sigma_rssi_db!r}")
-        object.__setattr__(self, "verdicts", tuple(self.verdicts))
+        object.__setattr__(self, "verdicts", verdicts)
         object.__setattr__(self, "sigma_rssi_db", sigma)
 
     @property
@@ -221,8 +288,11 @@ class LayoutValidation:
         if not isinstance(floor, int) or isinstance(floor, bool):
             raise ValueError(
                 f"floor must be an int: got {floor!r}")
+        # Plain int (v0.179.0): an int subclass whose __eq__
+        # returns True must not match the first verdict.
+        plain_floor = int.__int__(floor)
         for verdict in self.verdicts:
-            if verdict.floor == floor:
+            if int.__int__(verdict.floor) == plain_floor:
                 return verdict
         return None
 

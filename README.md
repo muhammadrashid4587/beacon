@@ -1388,6 +1388,34 @@ included. Loose shapes still construct: a whitespace beacon
 id, a zero-drain model, a never forecast contradicted by an
 early alarm, and a pending check.
 
+
+The `BatteryTelemetry`, `FloorLayoutVerdict` and
+`LayoutValidation` constructors got the same audit in
+v0.179.0: `BatteryTelemetry`'s fields are all numeric and
+already normalise to plain `float` through `_finite_float`,
+so a numeric subclass is read by its carried value, but the
+verdict pair's fields did not normalise to plain builtin
+types, and subclasses can lie about the checks — a bogus
+status whose `__eq__` returns True passed membership, a
+zero/two-beacon count whose `__lt__` returns False passed
+the count checks, a blank warning whose `strip()` returns
+text passed blankness, a warnings or verdicts list/tuple
+subclass could carry items while reporting none or carry
+none while yielding some, and a score whose
+`degenerate_points` is a falsy int subclass carrying a
+positive count let an `ok` verdict claim no degenerate
+points. They now normalise every field to plain
+`int`/`str`/`float`/tuple, reading the carried value rather
+than the subclass's override, and read the count range,
+membership, blankness, status relations, verdict count and
+floor order on the plain values, still raising `ValueError`
+with the whole input checked first, nan and a huge int
+included; `LayoutValidation.by_floor` reads its floor
+argument as a plain int too. Loose shapes still construct:
+a basement floor, list warnings/verdicts, a
+cannot_triangulate verdict with three or more beacons, and
+zero-noise telemetry.
+
 Use it as a library:
 
 ```python

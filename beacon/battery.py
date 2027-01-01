@@ -201,7 +201,10 @@ class BatteryTelemetry:
     not modelled away.
 
     Re-audited in v0.171.0 — the numbers normalise to float
-    (see ``__post_init__``).
+    (see ``__post_init__``). Re-audited again in v0.179.0:
+    every field already normalises to a plain ``float``
+    through ``_finite_float``, so a numeric subclass is read
+    by its carried value.
     """
 
     noise: float = 0.02
@@ -223,7 +226,10 @@ class BatteryTelemetry:
         # type/finiteness pass already ran whole before any
         # range, but the numbers did not normalise, so a
         # hand-built telemetry carried ints where the defaults
-        # carry floats.
+        # carry floats. Re-audited again in v0.179.0: those
+        # floats are plain (``_finite_float`` reads the carried
+        # value), so a numeric subclass cannot smuggle a
+        # different noise/quantum/dropout past the ranges.
         noise = _finite_float(self.noise, "noise")
         quantum = _finite_float(self.quantum, "quantum")
         dropout = _finite_float(self.dropout, "dropout")
