@@ -1416,6 +1416,30 @@ a basement floor, list warnings/verdicts, a
 cannot_triangulate verdict with three or more beacons, and
 zero-noise telemetry.
 
+The `LayoutScore` and `PlacementAdvice` constructors got
+the same audit in v0.180.0: their axes, dimensions and
+sigma already normalise to plain `float` through
+`_finite_float`, so a numeric subclass is read by its
+carried value, but the counts, the worst-point and beacons
+containers and the objective did not normalise to plain
+builtin types, and subclasses can lie about the checks — a
+zero, negative or grid-filling count whose comparisons
+return False passed the count ranges, a worst-point or
+beacons list/tuple subclass could carry items while
+reporting none or carry none while yielding some, a bogus
+objective whose `__eq__` returns True passed membership,
+and a beacon carrying a str-subclass id was read through
+its lying equality. They now normalise every field to
+plain `int`/`str`/`float`/tuple/list, reading the carried
+value rather than the subclass's override (each beacon's
+id and position included), and read the count ranges,
+membership, duplicate/P1..Pn/spot/room relations on the
+plain values, still raising `ValueError` with the whole
+input checked first, nan and a huge int included. Loose
+shapes still construct: a one-defined-point score, a worst
+point at negative coordinates, advice at the room's edges,
+and tuple beacons.
+
 Use it as a library:
 
 ```python

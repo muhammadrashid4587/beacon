@@ -42,10 +42,25 @@ from dataclasses import dataclass
 
 from .beacon import Beacon
 from .fingerprint import grid_points
-from .rssi import _check_finite_number, _finite_float
+from .rssi import _check_finite_number, _finite_float, _plain_str
 from .uncertainty import PositionUncertainty, estimate_uncertainty
 
 _OBJECTIVES = ("mean", "worst")
+
+
+def _plain_items(value) -> tuple:
+    """A list/tuple's carried items, as a plain tuple.
+
+    Slicing through the builtin ``__getitem__`` (v0.180.0, as
+    validation's ``_plain_items`` in v0.179.0) bypasses a
+    subclass's ``__iter__``/``__len__``/``__getitem__``
+    overrides, so what is checked is what is stored, and a
+    caller's list is copied rather than aliased. Callers check
+    the container type first, with their own error message.
+    """
+    if isinstance(value, tuple):
+        return tuple.__getitem__(value, slice(None))
+    return tuple(list.__getitem__(value, slice(None)))
 
 
 # --- Placement / layout-validation input audit (v0.134.0) ----------
@@ -145,7 +160,8 @@ class LayoutScore:
 
     Validated at construction (v0.134.0); re-audited in
     v0.164.0 — whole input first, numbers normalise to float
-    (see ``__post_init__``).
+    (see ``__post_init__``). Re-audited again in v0.180.0:
+    every field normalises to a plain builtin type.
     """
 
     mean_semi_major: float
@@ -171,18 +187,37 @@ class LayoutScore:
         # point included, instead of ints riding in where
         # score_layout emits floats. A value too large to
         # convert (10**400) is a ValueError via _finite_float.
+        # Re-audited again in v0.180.0, following the
+        # BatteryTelemetry/FloorLayoutVerdict re-audit
+        # (v0.179.0): the counts and the worst-point container
+        # did not normalise to plain builtin types, and
+        # subclasses can lie about the checks — a zero,
+        # negative or grid-filling count whose comparisons
+        # return False passed the count ranges, and a
+        # worst-point list/tuple subclass could carry a pair
+        # while reporting none (or carry none, or three
+        # coordinates, while yielding a pair). The counts now
+        # normalise to plain int and the point is read from
+        # its carried items, so the ranges and relations read
+        # the plain values. The axes already normalise to
+        # plain float through _finite_float.
         mean = _finite_float(self.mean_semi_major,
                              "mean_semi_major")
         worst = _finite_float(self.worst_semi_major,
                               "worst_semi_major")
-        if (not isinstance(self.worst_point, (list, tuple))
-                or len(self.worst_point) != 2):
+        if not isinstance(self.worst_point, (list, tuple)):
+            raise ValueError(
+                f"worst_point must be an (x, y) pair: "
+                f"got {self.worst_point!r}")
+        carried_point = _plain_items(self.worst_point)
+        if len(carried_point) != 2:
             raise ValueError(
                 f"worst_point must be an (x, y) pair: "
                 f"got {self.worst_point!r}")
         worst_point = (
-            _finite_float(self.worst_point[0], "worst_point x"),
-            _finite_float(self.worst_point[1], "worst_point y"))
+            _finite_float(carried_point[0], "worst_point x"),
+            _finite_float(carried_point[1], "worst_point y"))
+        counts = {}
         for label, value in (("degenerate_points",
                               self.degenerate_points),
                              ("n_points", self.n_points)):
@@ -190,7 +225,11 @@ class LayoutScore:
                     or isinstance(value, bool)):
                 raise ValueError(
                     f"{label} must be an int: got {value!r}")
-        # Then positivity, the relations and the count ranges.
+            counts[label] = int.__int__(value)
+        degenerate_points = counts["degenerate_points"]
+        n_points = counts["n_points"]
+        # Then positivity, the relations and the count ranges,
+        # on the plain carried values.
         for label, value in (("mean_semi_major", mean),
                              ("worst_semi_major", worst)):
             if value <= 0.0:
@@ -202,15 +241,15 @@ class LayoutScore:
                 f"worst_semi_major ({self.worst_semi_major!r}) "
                 f"cannot be below mean_semi_major "
                 f"({self.mean_semi_major!r})")
-        _check_count(self.n_points, "n_points", 1)
-        _check_count(self.degenerate_points, "degenerate_points", 0)
-        if self.degenerate_points >= self.n_points:
+        _check_count(n_points, "n_points", 1)
+        _check_count(degenerate_points, "degenerate_points", 0)
+        if degenerate_points >= n_points:
             raise ValueError(
-                f"degenerate_points ({self.degenerate_points}) "
+                f"degenerate_points ({degenerate_points}) "
                 f"must leave at least one defined point of "
-                f"n_points ({self.n_points}): a layout with no "
+                f"n_points ({n_points}): a layout with no "
                 f"defined point has no score")
-        if (self.n_points - self.degenerate_points == 1
+        if (n_points - degenerate_points == 1
                 and mean != worst):
             raise ValueError(
                 "with one defined test point the mean is that "
@@ -219,6 +258,9 @@ class LayoutScore:
         object.__setattr__(self, "mean_semi_major", mean)
         object.__setattr__(self, "worst_semi_major", worst)
         object.__setattr__(self, "worst_point", worst_point)
+        object.__setattr__(self, "degenerate_points",
+                           degenerate_points)
+        object.__setattr__(self, "n_points", n_points)
 
 
 @dataclass(frozen=True)
@@ -238,7 +280,9 @@ class PlacementAdvice:
 
     Validated at construction (v0.134.0); re-audited in
     v0.164.0 — whole input first, numbers normalise to float
-    (see ``__post_init__``).
+    (see ``__post_init__``). Re-audited again in v0.180.0:
+    every field normalises to a plain builtin type, and each
+    beacon's id/position is read as plain values.
     """
 
     beacons: list[Beacon]
@@ -271,14 +315,38 @@ class PlacementAdvice:
         # OverflowError _check_sigma's math.isfinite raised
         # (that helper is fixed too, so the other surfaces
         # sharing it raise ValueError as well).
+        # Re-audited again in v0.180.0, following the
+        # BatteryTelemetry/FloorLayoutVerdict re-audit
+        # (v0.179.0): the beacons container and the objective
+        # did not normalise to plain builtin types, and
+        # subclasses can lie about the checks — a bogus
+        # objective whose __eq__ returns True passed
+        # membership, and a beacons list/tuple subclass could
+        # carry beacons while reporting none (or carry none
+        # while yielding some). Each beacon's id and position
+        # are read as plain values too (a beacon can carry a
+        # str-subclass id, whose equality lies in both
+        # directions), so the duplicate, P1..Pn, spot and room
+        # relations read what is really there. The dimensions
+        # and sigma already normalise to plain float through
+        # _finite_float, and refined is a plain bool by type.
         if not isinstance(self.beacons, (list, tuple)):
             raise ValueError(
                 f"beacons must be a list or tuple of Beacon: "
                 f"got {self.beacons!r}")
-        beacons = list(self.beacons)
+        beacons = list(_plain_items(self.beacons))
+        plain_beacons = []
         for beacon in beacons:
             if not isinstance(beacon, Beacon):
                 raise ValueError(f"not a Beacon: {beacon!r}")
+            if not isinstance(beacon.id, str):
+                raise ValueError(
+                    f"beacon id must be a string: "
+                    f"got {beacon.id!r}")
+            plain_beacons.append((
+                _plain_str(beacon.id),
+                _finite_float(beacon.x, "beacon x"),
+                _finite_float(beacon.y, "beacon y")))
         if not isinstance(self.score, LayoutScore):
             raise ValueError(f"not a LayoutScore: {self.score!r}")
         width = _finite_float(self.width, "width")
@@ -287,22 +355,23 @@ class PlacementAdvice:
             raise ValueError(
                 f"objective must be 'mean' or 'worst', not "
                 f"{self.objective!r}")
+        objective = _plain_str(self.objective)
         if not isinstance(self.refined, bool):
             raise ValueError(
                 f"refined must be a bool: got {self.refined!r}")
         sigma = _finite_float(self.sigma_rssi_db, "sigma_rssi_db")
         # Then the count, positivity, membership and the
-        # spot/room relations.
+        # spot/room relations, on the plain carried values.
         if len(beacons) < 3:
             raise ValueError(
                 "placement advice needs at least 3 beacons")
         seen = set()
-        for beacon in beacons:
-            if beacon.id in seen:
+        for beacon_id, _x, _y in plain_beacons:
+            if beacon_id in seen:
                 raise ValueError(
-                    f"duplicate beacon id {beacon.id!r}: one "
+                    f"duplicate beacon id {beacon_id!r}: one "
                     f"beacon cannot count twice in a layout")
-            seen.add(beacon.id)
+            seen.add(beacon_id)
         for label, value in (("width", width),
                              ("height", height)):
             if value <= 0.0:
@@ -313,30 +382,29 @@ class PlacementAdvice:
             raise ValueError(
                 "sigma_rssi_db must be positive and finite: "
                 f"got {self.sigma_rssi_db!r}")
-        if self.objective not in _OBJECTIVES:
+        if objective not in _OBJECTIVES:
             raise ValueError(
                 f"objective must be 'mean' or 'worst', not "
                 f"{self.objective!r}")
         spots = set()
-        for index, beacon in enumerate(beacons):
-            if beacon.id != f"P{index + 1}":
+        for index, (beacon_id, x, y) in enumerate(plain_beacons):
+            if beacon_id != f"P{index + 1}":
                 raise ValueError(
                     f"advised beacons are P1..Pn in placement "
-                    f"order: beacon {index + 1} is {beacon.id!r}")
-            if not (0 <= beacon.x <= width
-                    and 0 <= beacon.y <= height):
+                    f"order: beacon {index + 1} is {beacon_id!r}")
+            if not (0 <= x <= width and 0 <= y <= height):
                 raise ValueError(
-                    f"advised beacon {beacon.id!r} at "
-                    f"({beacon.x!r}, {beacon.y!r}) is outside the "
+                    f"advised beacon {beacon_id!r} at "
+                    f"({x!r}, {y!r}) is outside the "
                     f"{width!r} x {height!r} m room")
-            if beacon.position in spots:
+            if (x, y) in spots:
                 raise ValueError(
-                    f"advised beacons share the spot "
-                    f"{beacon.position!r}")
-            spots.add(beacon.position)
+                    f"advised beacons share the spot {(x, y)!r}")
+            spots.add((x, y))
         object.__setattr__(self, "beacons", beacons)
         object.__setattr__(self, "width", width)
         object.__setattr__(self, "height", height)
+        object.__setattr__(self, "objective", objective)
         object.__setattr__(self, "sigma_rssi_db", sigma)
 
 
